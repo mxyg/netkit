@@ -23,9 +23,30 @@ const PAGE_INDEX = {
   ],
   "cards": []
  },
+ "scenario": {
+  "tools": [
+   "net.precheck",
+   "net.scenario.abort",
+   "net.scenario.list",
+   "net.scenario.open",
+   "net.scenario.report",
+   "net.scenario.status",
+   "net.scenario.step"
+  ],
+  "refs": [
+   "connect",
+   "files",
+   "nic",
+   "playbook",
+   "scan"
+  ],
+  "cards": []
+ },
  "welcome": {
   "tools": [],
-  "refs": [],
+  "refs": [
+   "playbook"
+  ],
   "cards": []
  },
  "net-status": {
@@ -75,6 +96,7 @@ const PAGE_INDEX = {
    "net.capture.start",
    "net.capture.status",
    "net.capture.stop",
+   "net.capture.targets",
    "net.interfaces",
    "remote.device.list"
   ],
@@ -133,7 +155,8 @@ const PAGE_INDEX = {
   "refs": [
    "connect",
    "device",
-   "nic"
+   "nic",
+   "playbook"
   ],
   "cards": [
    {
@@ -533,7 +556,8 @@ const PAGE_INDEX = {
   ],
   "refs": [
    "connect",
-   "files"
+   "files",
+   "playbook"
   ],
   "cards": [
    {
@@ -576,7 +600,8 @@ const PAGE_INDEX = {
   ],
   "refs": [
    "connect",
-   "device"
+   "device",
+   "playbook"
   ],
   "cards": [
    {
@@ -852,6 +877,7 @@ const PAGE_INDEX = {
    "remote.shell.read"
   ],
   "refs": [
+   "playbook",
    "remote-work",
    "term"
   ],
@@ -870,7 +896,9 @@ const PAGE_INDEX = {
  },
  "bridge": {
   "tools": [],
-  "refs": [],
+  "refs": [
+   "playbook"
+  ],
   "cards": []
  },
  "trouble": {
@@ -905,6 +933,7 @@ const PAGE_INDEX = {
   "refs": [
    "files",
    "name",
+   "playbook",
    "settings"
   ],
   "cards": [
@@ -926,7 +955,9 @@ const PAGE_INDEX = {
   "tools": [
    "diag.history"
   ],
-  "refs": [],
+  "refs": [
+   "playbook"
+  ],
   "cards": []
  },
  "tools": {

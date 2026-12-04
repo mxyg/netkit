@@ -874,3 +874,86 @@ header .taskbtn.busy .tdot {
   background: var(--gold-bg); border: 1px solid var(--gold-dim);
   border-radius: 99px; padding: 0 7px; margin-left: 7px; vertical-align: 1px;
 }
+
+/* ═══ 1.0 剧本工作台：verdict-card / preflight-bar / step-timeline ═══
+   颜色一律 var() 令牌；类名沿用原型命名法（card/.ch/.cb、pill、sdot、ti2、pbar）。
+   新组件只有三个：verdict-card、preflight-bar、step-timeline（docs/UI设计-1.0.md §七）。 */
+
+/* verdict-card：判定先行的结论卡。左边一道 3px 判定色，判定色随码变。 */
+.verdict-card { border-left: 3px solid var(--muted-2); }
+.verdict-card.ok   { border-left-color: var(--green); }
+.verdict-card.warn { border-left-color: var(--gold); }
+.verdict-card.bad  { border-left-color: var(--red); }
+.verdict-card.dim  { border-left-color: var(--muted-2); }
+.verdict-card .v-ic {
+  width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center;
+  background: var(--sunken); color: var(--muted); flex: none;
+}
+.verdict-card.ok .v-ic   { background: var(--green-bg); color: var(--green-text); }
+.verdict-card.warn .v-ic { background: var(--gold-bg); color: var(--gold); }
+.verdict-card.bad .v-ic  { background: var(--red-bg); color: var(--red-text); }
+.verdict-card .v-line { font-size: 13.5px; margin: 2px 0 0; }
+.verdict-card .v-facts { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px; font-size: 12.5px; }
+.verdict-card .v-facts b { color: var(--text); font-weight: 600; }
+.verdict-card .v-facts .dim { color: var(--muted-2); }
+/* 失败两行式：为什么失败 + 现在能做什么（P5 的硬规矩，不许只报码） */
+.verdict-card .v-bad {
+  margin-top: 10px; padding: 9px 12px; border-radius: 6px;
+  background: var(--red-bg); border: 1px solid var(--red-line); font-size: 13px;
+}
+.verdict-card .v-bad .why b { color: var(--red-text); }
+.verdict-card .v-bad .what { margin-top: 4px; }
+.verdict-card .v-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+
+/* preflight-bar：跑前三态。通过一行带过，警告就地展开，阻断整条变红。 */
+.preflight-bar .cb { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 12.5px; }
+.preflight-bar.warn { border-left: 3px solid var(--gold); }
+.preflight-bar.warn .cb { background: var(--gold-bg); border: 1px solid var(--gold-dim); border-radius: 6px; padding: 8px 12px; }
+.preflight-bar.bad { border-left: 3px solid var(--red); }
+.preflight-bar.bad .cb { background: var(--red-bg); border: 1px solid var(--red-line); border-radius: 6px; padding: 8px 12px; }
+.preflight-bar.ok { border-left: 3px solid var(--green); }
+.preflight-bar .pf-item { display: inline-flex; align-items: center; gap: 5px; }
+.preflight-bar .pf-item .dim { color: var(--muted-2); }
+
+/* step-timeline：ti2 行式骨架 + sdot 状态灯 + pbar + pill，垂直排。 */
+.step-timeline .ti2 { display: flex; align-items: center; gap: 9px; padding: 9px 0; border-bottom: 1px solid var(--line-soft); font-size: 13px; }
+.step-timeline .ti2:last-child { border-bottom: 0; }
+.step-timeline .ti2 .nm { flex: 1; min-width: 0; }
+.step-timeline .ti2 .nm code { font-size: 11.5px; color: var(--muted-2); }
+.step-timeline .sdot.blink { animation: live 1.2s ease-in-out infinite; }
+.step-timeline .st-concl { padding: 0 0 8px 18px; font-size: 12.5px; color: var(--muted); border-bottom: 1px solid var(--line-soft); }
+.step-timeline .st-concl:last-child { border-bottom: 0; }
+.step-timeline .st-bad {
+  margin: 0 0 8px 18px; padding: 8px 11px; border-radius: 6px; font-size: 12.5px;
+  background: var(--red-bg); border: 1px solid var(--red-line);
+}
+/* 进行中的那一步：pbar 跑动（没有真百分比 —— 后端一次只答一步，不编一个数上去） */
+.stbar { width: 72px; height: 4px; border-radius: 2px; background: var(--sunken); overflow: hidden; flex: none; position: relative; }
+.stbar i { position: absolute; top: 0; bottom: 0; width: 36%; background: var(--gold); border-radius: 2px; animation: stslide 1.1s ease-in-out infinite; }
+@keyframes stslide { 0% { left: -36% } 100% { left: 100% } }
+@media (prefers-reduced-motion: reduce) { .stbar i { animation: none; left: 30%; } .sdot.blink { animation: none; } }
+
+/* 「需要你操作」金色呼吸态提示条（剧本②） */
+.wait-bar {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 12px 14px; border-radius: 8px; margin-bottom: 12px;
+  background: var(--gold-bg); border: 1px solid var(--gold);
+  animation: breathe 2.2s ease-in-out infinite;
+}
+@keyframes breathe { 0%, 100% { box-shadow: 0 0 0 0 rgba(0,0,0,0) } 50% { box-shadow: 0 0 0 3px var(--gold-dim) } }
+@media (prefers-reduced-motion: reduce) { .wait-bar { animation: none; } }
+.wait-bar b { color: var(--gold); font-size: 13.5px; }
+.wait-bar .wait-txt { flex: 1; min-width: 220px; font-size: 12.5px; }
+.wait-bar .wait-acts { display: flex; gap: 8px; }
+
+/* 首页任务卡：跑动中右上角 chip、其余卡片置灰 */
+.taskcard { position: relative; }
+.taskcard .chip {
+  position: absolute; top: 8px; right: 10px; display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11px; color: var(--gold); background: var(--gold-bg);
+  border: 1px solid var(--gold-dim); border-radius: 99px; padding: 1px 8px;
+}
+.taskcard.dim { opacity: .45; }
+
+/* 顶栏 / 任务中心：「剧本 · 等你操作」金字 chip */
+.runchip.gold { color: var(--gold); border-color: var(--gold-dim); background: var(--gold-bg); }

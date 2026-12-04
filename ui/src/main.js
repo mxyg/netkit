@@ -10,7 +10,7 @@
  *   ② 开窗口
  *   ③ ★ 当后端的「批准渠道」：改系统的操作弹框问人 —— [OTS-7.1]
  */
-const { app, BrowserWindow, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const path = require('node:path');
 const http = require('node:http');
@@ -123,6 +123,13 @@ app.whenReady().then(async () => {
 });
 
 ipcMain.handle('api-base', () => apiBase);
+
+// 打开报告所在的文件夹：只开目录，不执行任何路径上的东西
+ipcMain.handle('open-path', (_evt, p) => {
+  const dir = String(p || '');
+  if (!dir) return;
+  shell.openPath(dir);
+});
 
 ipcMain.handle('open-desk', (_evt, device) => {
   const w = new BrowserWindow({

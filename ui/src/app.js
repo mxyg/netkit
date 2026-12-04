@@ -65,6 +65,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 const PAGES = [
   { g: t('开始'), pin: true, id: 'home', name: t('总览'), render: renderHome,
     desc: t('现在什么情况、下一步做什么') },
+  { g: t('开始'), id: 'scenario', name: t('剧本工作台'), render: renderScenario,
+    desc: t('四条场景剧本，一步步带你走到结论') },
   { g: t('开始'), id: 'welcome', name: t('第一次用'), render: renderWelcome,
     desc: t('三步把它配成你的样子') },
 
@@ -127,6 +129,7 @@ const PAGES = [
  */
 const PAGE_ASK = {
   home: t('先说这台机器现在怎么样，再把全部功能摊开给你看'),
+  scenario: t('挑一条场景，它按现场的顺序一步步带你走到结论'),
   nic: t('我这块网卡拿到了什么地址、走哪条路出去'),
   dhcp: t('让这台电脑给交换机上的设备分 IP，并盯住谁拿到了地址'),
   local: t('本机哪个端口被人占着、哪个目录正被人取走'),
@@ -400,6 +403,8 @@ let pending = null;
 /* 页面级后退栈：顶栏那颗 ‹ 用（原型 toolbar 左一）。只记页 id，不记参数。 */
 const BACKS = [];
 function goto(id, opts) {
+  // 剧本在等你操作时切走：右下角 toast 提一声（1.0 §1.3），不打断
+  if (scenWaiting && id !== 'scenario') toast(t('剧本在等你操作'));
   const p = PAGES.find((x) => x.id === id);
   if (!p) return;
   pending = opts || null;
@@ -1008,6 +1013,10 @@ const FIND_KEY = (/Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAg
 
 function findItems() {
   const items = [];
+  // 剧本分组（1.0 §5.1）：四条剧本可直接搜「摄像头」「抓包」「断网」「找设备」命中并直达执行页
+  for (const s of SCEN_UI) {
+    items.push({ kind: 'scene', page: 'scenario', scene: s.id, title: s.title, sub: t('剧本'), g: t('剧本'), hay: t('剧本') + ' ' + s.id + ' ' + (s.hay || '') });
+  }
   for (const p of PAGES) {
     if (p.pin || !inMode(p)) continue;
     items.push({ kind: 'page', page: p.id, title: p.name, sub: PAGE_ASK[p.id] || p.g, g: p.g });
@@ -1043,7 +1052,7 @@ function score(it, q) {
   else if (sub.includes(s)) n = 30;
   else if (hay.includes(s)) n = 12;
   if (n < 0) return -1;
-  return n + (it.kind === 'page' ? 6 : it.kind === 'card' ? 3 : 0);
+  return n + (it.kind === 'page' ? 6 : it.kind === 'scene' ? 5 : it.kind === 'card' ? 3 : 0);
 }
 
 let findOpen = false;
@@ -1090,7 +1099,7 @@ function openFind(seed) {
     }
     let lastGrp = '';
     hits.forEach((h, i) => {
-      const gname = h.it.kind === 'page' ? t('页面') : h.it.kind === 'card' ? t('卡片') : t('工具');
+      const gname = h.it.kind === 'page' ? t('页面') : h.it.kind === 'scene' ? t('剧本') : h.it.kind === 'card' ? t('卡片') : t('工具');
       if (gname !== lastGrp) {
         lastGrp = gname;
         const g = document.createElement('div');
@@ -1130,7 +1139,8 @@ function openFind(seed) {
   const close = () => { findOpen = false; ov.remove(); };
   const pick = (it) => {
     close();
-    if (it.kind === 'page') goto(it.page);
+    if (it.kind === 'scene') goto('scenario', { scene: it.scene });
+    else if (it.kind === 'page') goto(it.page);
     else if (it.kind === 'card') { if (it.page === current) { focusCard(cardEl(t(it.card)), it.card); } else goto(it.page, { card: it.card }); }
     else if (it.tool && HOST[it.tool]) {
       const h = HOST[it.tool];
@@ -1206,6 +1216,17 @@ async function refreshRunning() {
     b.textContent = c.word;
     b.title = t('这一项正在跑，点过去看');
     b.onclick = () => goto(c.page);
+    host.appendChild(b);
+  }
+  // 剧本等你操作：金色 chip（1.0 §5.3），点击直达剧本执行页
+  if (scenWaiting) {
+    const s = SCEN_UI.find((x) => x.id === scenWaiting.scene);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'runchip gold';
+    b.textContent = `${s ? s.title : scenWaiting.scene} · ${t('等你操作')}`;
+    b.title = t('剧本在等你操作');
+    b.onclick = () => goto('scenario', { scene: scenWaiting.scene });
     host.appendChild(b);
   }
 }
@@ -1449,11 +1470,19 @@ function toggleTaskPanel() {
  *   四行指标全部来自 checkup / bandwidth.top 的真实返回；正在跑复用顶栏探针；
  *   设备表与审计表现拉。宁可少一块，不许假一格。
  */
+/*
+ * 1.0：四张任务卡改为四大剧本入口（docs/UI设计-1.0.md §1.1）—— 结构不动、文案换。
+ * 点卡片直接进剧本执行页（不经过列表页）；有历史会话的剧本，副行显示「上次跑到第 N 步」。
+ */
 const HOME_TASKS = [
-  { id: 'checkup', d: 'M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12', title: t('网通不通？'), sub: t('查本机地址、路由、出网，30 秒出结论'), page: 'checkup' },
-  { id: 'devices', rec: true, d: 'M1.8 3.6h12.4v7.2H1.8zM5.6 13.6h4.8', title: t('连一台机器'), sub: t('终端、文件、桌面，都在这一扇窗里'), page: 'remote-work' },
-  { id: 'capture', d: 'M8 2v7m0 0 3-3m-3 3L5 6M2 12h12', title: t('抓个包看看'), sub: t('不用懂过滤语法，先看清楚再说'), page: 'capture' },
-  { id: 'trouble', d: 'M8 1.8 13 3.8v4.4c0 3.1-2.4 4.8-5 5.2-2.6-.4-5-2.1-5-5.2V3.8z', title: t('出问题了'), sub: t('说一句现象，按症状一步步查'), page: 'trouble' },
+  { id: 'camera', scene: 'camera-no-picture', d: 'M2 8h12M8 2c2 2 2 10 0 12M8 2c-2 2-2 10 0 12',
+    title: t('摄像头不出画面'), sub: t('从体检到流探测，按现场的顺序走一遍') },
+  { id: 'whois', scene: 'who-is-it', rec: true, d: 'M8 2v7m0 0 3-3m-3 3L5 6M2 12h12',
+    title: t('它连的是谁'), sub: t('先预检，抓一会儿，看它连了哪些域名') },
+  { id: 'netbroken', scene: 'net-broken-slow', d: 'M2 8h12M8 2c-2 2-2 10 0 12M8 2c2 2 2 10 0 12',
+    title: t('网断了 / 网很慢'), sub: t('双栈体检加流量盘点，慢在哪一层说清楚') },
+  { id: 'finddev', scene: 'find-device', d: 'M5.5 3.2a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM7.8 8.5 13 13.8',
+    title: t('找一台设备'), sub: t('扫一遍网段，认出每台是什么') },
 ];
 function taskIco(d) {
   return `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
@@ -1481,11 +1510,17 @@ async function renderHome(root) {
   const cards = document.createElement('div');
   cards.className = 'taskcards';
   for (const x of HOME_TASKS) {
+    const run = scenRunOf(x.scene);
+    const h = SCEN_HIST[x.scene];
+    // 有历史会话的剧本，副行显示「上次跑到第 N 步 · 时间」；跑动中的那张右上角 chip、其余置灰
+    const sub = run ? t('正在跑')
+      : (h && h.done && !h.finished && !h.aborted ? t('上次跑到第 {0} 步 · {1}', [h.done, stampOf(h.at)]) : x.sub);
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'taskcard' + (x.rec ? ' rec' : '');
-    b.innerHTML = `<span class="ti-ic">${taskIco(x.d)}</span><b>${esc(x.title)}${x.rec ? `<i class="rec-tag">${esc(t('推荐'))}</i>` : ''}</b><span>${esc(x.sub)}</span><span class="go">${esc(t('开始 ›'))}</span>`;
-    b.onclick = () => goto(x.page);
+    b.className = 'taskcard' + (x.rec ? ' rec' : '') + (scenRun && !run ? ' dim' : '');
+    b.innerHTML = `<span class="ti-ic">${taskIco(x.d)}</span><b>${esc(x.title)}${x.rec ? `<i class="rec-tag">${esc(t('推荐'))}</i>` : ''}</b><span>${esc(sub)}</span><span class="go">${esc(t('开始 ›'))}</span>`
+      + (run ? `<span class="chip"><span class="sdot y"></span>${esc(t('正在跑'))}</span>` : '');
+    b.onclick = () => goto('scenario', { scene: x.scene });
     cards.appendChild(b);
   }
   root.appendChild(cards);
@@ -1734,7 +1769,12 @@ async function homeDeviceTable(host) {
     return `<tr data-id="${esc(d.id)}" style="cursor:pointer"><td><span class="sdot ${dot}"></span></td><td><b>${esc(d.name || d.id)}</b><br><span class="mono" style="color:var(--muted-2)">${esc(d.host)}</span></td><td>${esc(OS_LABEL[d.os] || t('系统未知'))}</td><td class="mono dim">${d.lastSeen ? agoStr(d.lastSeen) : '—'}</td></tr>`;
   }).join('');
   cb.innerHTML = `<table class="hoverable softcap"><tr><th></th><th>${esc(t('设备'))}</th><th>${esc(t('系统'))}</th><th>${esc(t('最近'))}</th></tr>${rows || ''}</table>`
-    + (devices.length ? '' : t('<div class="empty" style="padding:14px">{0}</div>', [t('还没有登记的设备。')]));
+    + (devices.length ? '' : t('<div class="empty" style="padding:14px">{0}</div><div style="display:flex;gap:8px;padding:0 14px 12px"><button class="btn sm" id="dv-scan">{1}</button><button class="btn sm" id="dv-add">{2}</button></div>',
+      [t('这里还没有设备。去首页点「找一台设备」扫一次，或者手动登记一台。'), t('去扫描'), t('手动登记')]));
+  const scanBtn = cb.querySelector('#dv-scan');
+  if (scanBtn) scanBtn.onclick = () => goto('scenario', { scene: 'find-device' });
+  const addBtn = cb.querySelector('#dv-add');
+  if (addBtn) addBtn.onclick = () => goto('remote', { card: t('登记一台设备') });
   cb.querySelectorAll('tr[data-id]').forEach((tr) => {
     tr.onclick = () => { rememberSel(tr.dataset.id); goto('remote-work'); };
   });
@@ -2465,6 +2505,7 @@ function checkupCard() {
     if (p) args.lanProbes = p;
     const r = await call('net.checkup', args);
     if (!r.ok) { out.innerHTML = t('<div class=\"empty\">体检失败：{0}</div>', [esc(r.message)]); return; }
+    if (VC_FEED.checkup) VC_FEED.checkup(r);
     const v = r.values;
     const items = v.items || [];
     const [title, cls, advice] = CK_TOP[r.verdict] || [r.verdict, '', ''];
@@ -4543,6 +4584,23 @@ async function renderSwitch(root) {
 }
 
 async function renderScan(root) {
+  // 判定先行（1.0 §2.2）：首屏 = verdict-card，在线清单在下面那张卡
+  const rerun = () => { const b = document.querySelector('#ngo'); if (b) b.click(); };
+  const vc = mkVerdict({
+    title: t('扫一个网段'),
+    ask: t('先看这条结论，在线清单在下面那张卡里'),
+    run: rerun,
+    next: [
+      { label: t('看设备清单'), fn: () => goto('device'), pri: true },
+      { label: t('重测'), fn: rerun },
+    ],
+  });
+  root.appendChild(vc.card);
+  VC_FEED.scan = (r) => {
+    const tb = SUBNET_CODE[r.verdict] || [r.verdict, '', ''];
+    vc.set({ phrase: tb[0], verdict: r.verdict, cls: tb[1], line: tb[2],
+      values: r.values, raw: r.values, failWhy: tb[2], failWhat: '' });
+  };
   root.appendChild(subnetScanCard());
   root.appendChild(neighborsCard());
 }
@@ -4566,6 +4624,28 @@ async function renderDevice(root) {
 // → RTMP 问反方向那一句：推上去的东西到没到服务器
 // → GB28181 问信令那一层：这台在不在平台的名册上（在播与否前面四张已经答过）。
 async function renderStream(root) {
+  // 判定先行（1.0 §2.2）：首屏 = verdict-card。★ 这一页五张卡已经顶满「一页五张」的规矩，
+  //   再加这张是按 1.0 规格做的加一（提交说明里写了这笔账），不是随手塞。
+  const rerun = () => { const b = document.querySelector('#rt-b'); if (b) b.click(); };
+  const vc = mkVerdict({
+    title: t('取流探测'),
+    ask: t('先看这路流的结论，规格与实收在下面那张卡里'),
+    run: rerun,
+    next: [
+      { label: t('重测'), fn: rerun, pri: true },
+      { label: t('按症状查'), fn: () => goto('trouble') },
+    ],
+  });
+  root.appendChild(vc.card);
+  VC_FEED.stream = (r) => {
+    const tb = RTSP_CODE[r.verdict] || [r.verdict, '', ''];
+    const v = r.values || {};
+    const phrase = r.verdict === 'stream-ok'
+      ? t('取流正常：{0}×{1} {2} @ {3} kbps', [v.width || '?', v.height || '?', v.codec || '?', v.rtp && v.rtp.bitrateKbps != null ? v.rtp.bitrateKbps : '?'])
+      : tb[0];
+    vc.set({ phrase, verdict: r.verdict, cls: tb[1], line: tb[2],
+      values: v, raw: v, failWhy: tb[2], failWhat: '' });
+  };
   root.appendChild(onvifCard());
   root.appendChild(rtspCard());
   root.appendChild(hlsCard());
@@ -4696,6 +4776,7 @@ function rtspCard() {
     const w = Number(card.querySelector('#rt-w').value);
     const r = await call('media.rtsp.probe', { url: u, measureMs: w });
     if (!r.ok) { out.innerHTML = t('<div class=\"empty\">问不了：{0}</div>', [esc(r.message)]); return; }
+    if (VC_FEED.stream) VC_FEED.stream(r);
     const [title, cls, advice] = RTSP_CODE[r.verdict] || [r.verdict, '', ''];
     top.innerHTML = `<span class="pill ${cls}">${esc(title)}</span>`;
     const v = r.values || {};
@@ -5583,6 +5664,7 @@ function subnetScanCard() {
     out.innerHTML = t('<div class=\"empty\">正在扫…（发一轮再等回执，慢设备或者隔着无线就把等待时间调大）</div>');
     const r = await call('net.subnet.scan', args);
     if (!r.ok) { out.innerHTML = t('<div class=\"empty\">扫不了：{0}</div>', [esc(r.message)]); return; }
+    if (VC_FEED.scan) VC_FEED.scan(r);
     const v = r.values;
     const [text, cls, advice0] = SUBNET_CODE[r.verdict] || [r.verdict, '', ''];
     const advice = r.verdict === 'no-hosts' && v.onLink === false
@@ -6777,6 +6859,23 @@ async function renderLocal(root) {
 //   看得见的一切，打包发给远程的人」。原来它们埋在十五张卡中间，现场找不到。
 
 async function renderCheckup(root) {
+  // 判定先行（1.0 §2.2）：首屏 = verdict-card，原始明细留在下面那张卡
+  const rerun = () => { const b = document.querySelector('#cku-go'); if (b) b.click(); };
+  const vc = mkVerdict({
+    title: t('一键体检'),
+    ask: t('先看这条结论，逐项明细在下面那张卡里'),
+    run: rerun,
+    next: [
+      { label: t('按症状查'), fn: () => goto('trouble'), pri: true },
+      { label: t('重测'), fn: rerun },
+    ],
+  });
+  root.appendChild(vc.card);
+  VC_FEED.checkup = (r) => {
+    const tb = CK_TOP[r.verdict] || [r.verdict, '', ''];
+    vc.set({ phrase: tb[0], verdict: r.verdict, cls: tb[1], line: tb[2],
+      values: r.values, raw: r.values, failWhy: tb[2], failWhat: '' });
+  };
   root.appendChild(checkupCard());
   root.appendChild(diagBundleCard());
 }
@@ -9515,7 +9614,58 @@ let capPick = null;   // 流表上的「看这一条」按下去，填进明细�
 //   两张卡各有各的「还在不在跑」，共用一个 timer 就会互相把对方掐了
 let peerCapTimer = null;
 
+/* 抓包目标清单（1.0 §2.2 第四个落点）：判定先行的一张卡。
+ * 空态即引导：还没抓过包时不说「无数据」，说去哪跑。 */
+function captureTargetsCard() {
+  let rerun = () => {};
+  const vc = mkVerdict({
+    title: t('抓包目标清单'),
+    ask: t('这一页先答「它连了哪些目标」，逐条流的账在下面几张卡里'),
+    run: () => rerun(),
+    next: [
+      { label: t('跟流看一条'), fn: () => { const el = cardEl(t('这一张流表')); if (el) focusCard(el, t('这一张流表')); } },
+      { label: t('重测'), fn: () => rerun() },
+    ],
+  });
+  const run = async () => {
+    const r = await call('net.capture.targets');
+    if (!r.ok) {
+      vc.set({ phrase: t('没问出去'), cls: 'bad', failWhy: r.message || r.error || '', failWhat: '', values: {}, raw: {} });
+      return;
+    }
+    const v = r.values || {};
+    if (r.verdict !== 'capture-targets') {
+      vc.set({ phrase: t('还没测'), cls: 'dim', line: uiNote(r.verdict, r.note), values: {}, raw: v });
+      return;
+    }
+    let named = 0;
+    for (const tg of v.targets || []) if (tg && tg.name) named++;
+    const emptyLedger = !(v.targetCount > 0);
+    const tbl = document.createElement('table');
+    tbl.style.marginTop = '10px';
+    tbl.innerHTML = `<tr><th>${esc(t('目标'))}</th><th>${esc(t('来路'))}</th><th>${esc(t('流数'))}</th><th>${esc(t('包数'))}</th></tr>`
+      + (v.targets || []).slice(0, 12).map((tg) => `<tr><td><code>${esc(tg.name || tg.address || '')}</code></td>`
+        + `<td class="dim">${esc((tg.evidence || []).join(' '))}</td>`
+        + `<td class="dim">${esc(tg.flows != null ? tg.flows : '')}</td>`
+        + `<td class="dim">${esc(tg.packets != null ? tg.packets : '')}</td></tr>`).join('');
+    vc.set({
+      phrase: t('这台 App 连了 {0} 个域名，主用 {1} 个', [v.targetCount || 0, named]),
+      verdict: r.verdict,
+      cls: emptyLedger ? 'warn' : 'ok',
+      line: emptyLedger ? t('还没抓过包。先跑一次「它连的是谁」，抓完这里自动列出它连的目标。') : uiNote(r.verdict, r.note),
+      values: v, raw: r.raw || v, failWhy: '', failWhat: '',
+      extra: (v.targets || []).length ? tbl : null,
+    });
+  };
+  rerun = run;
+  VC_FEED.targets = run;
+  return vc.card;
+}
+
 async function renderCapture(root) {
+  // 判定先行（1.0 §2.2）：首屏 = 抓包目标清单的 verdict-card。
+  // ★ 这页原本五张已顶满规矩，加这张同 renderStream 的那笔账（提交说明里写了）。
+  root.appendChild(captureTargetsCard());
   root.appendChild(captureCard());
   root.appendChild(captureFlowsCard());
   root.appendChild(captureFlowCard());
@@ -10574,6 +10724,941 @@ async function renderLan(root) {
   await renderScan(root);
   await renderTopo(root);
 }
+
+/* ═══ 1.0 剧本工作台 ═══
+ *
+ * ★ 数据规则（全篇不变）：界面只是后端 API 的客户端 —— 会话/步骤/预检/报告全部来自
+ *   net.scenario.* 与 net.precheck，判定只给码 + 现场数字，句子由词典按码渲染。
+ *   后端不在场的码（老后端）就明说没有，不编一场戏。
+ *
+ *   组件只有三个新名字：verdict-card（判定先行）、preflight-bar（跑前三态）、
+ *   step-timeline（四态时间线）。颜色一律 var() 令牌，版式沿用原型 card/.ch/.cb。
+ */
+const SCEN_UI = [
+  { id: 'camera-no-picture', title: t('摄像头不出画面'),
+    d: 'M1.8 5.2h2.4l1.6-2h6.4l1.6 2h2.4v8H1.8zM8 12.4a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2z',
+    sub: t('从体检到流探测，按现场的顺序走一遍'), secs: 90,
+    params: ['iface', 'cidr', 'rtspUrl', 'username', 'password', 'device', 'logCommand'] },
+  { id: 'who-is-it', rec: true, title: t('它连的是谁'), hay: t('抓包'),
+    d: 'M8 2v7m0 0 3-3m-3 3L5 6M2 12h12',
+    sub: t('先预检，抓一会儿，看它连了哪些域名'), secs: 75, params: ['iface', 'domain'] },
+  { id: 'net-broken-slow', title: t('网断了 / 网很慢'), hay: t('断网'),
+    d: 'M2 12L13.8 3M13.8 12L2.2 3M2 7.5h4M10 7.5h4',
+    sub: t('双栈体检加流量盘点，慢在哪一层说清楚'), secs: 40, params: ['domain'] },
+  { id: 'find-device', title: t('找一台设备'), hay: t('找设备'),
+    d: 'M5.5 3.2a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM7.8 8.5 13 13.8',
+    sub: t('扫一遍网段，认出每台是什么'), secs: 45, params: ['iface', 'cidr'] },
+];
+const SCEN_PARAM_LABEL = {
+  iface: t('网卡（可留空 = 自动选）'),
+  cidr: t('网段（可留空 = 本机所在网段）'),
+  domain: t('域名（可留空）'),
+  rtspUrl: t('RTSP 地址（可留空，识别问到了就用它）'),
+  username: t('用户名（可留空）'),
+  password: t('密码（可留空）'),
+  device: t('登记的设备编号（可留空）'),
+  logCommand: t('日志命令（可留空，给了才问 SSH 读日志）'),
+};
+
+/* 会话足迹：副行「上次跑到第 N 步」与「继续上次」都从这一格来。只记步数与时刻，不记内容。 */
+const SCEN_KEY = 'netkit.scen';
+let SCEN_HIST = (() => {
+  try { return JSON.parse(localStorage.getItem(SCEN_KEY) || '{}') || {}; } catch (_) { return {}; }
+})();
+function scenNote(scene, patch) {
+  const h = SCEN_HIST[scene] || {};
+  Object.assign(h, patch);
+  SCEN_HIST[scene] = h;
+  try { localStorage.setItem(SCEN_KEY, JSON.stringify(SCEN_HIST)); } catch (_) { /* 存不上就这一趟不记住 */ }
+}
+let scenRun = null;     // {scene, session, steps[], paused, stopped, finished, failed, el}
+let scenWaiting = null; // 剧本正等着人动手（剧本②的抓包段）
+let scenSel = '';       // 执行视图当前在哪条场景
+const scenRunOf = (scene) => (scenRun && scenRun.scene === scene && !scenRun.stopped ? scenRun : null);
+
+/* ── 判定话术：按码渲染，句子里没有码原文 ── */
+
+// 聚合结论（progress.verdict）。
+const SCEN_SAY = {
+  'camera-codec-mismatch': (v) => [t('编码对不上：流是 {0}，下游要 {1}', [v.streamCodec, v.expectedCodec]), 'warn'],
+  'camera-stream-ok': (v) => [t('取流正常：{0}×{1} {2} —— 流没问题，去看下游播放', [v.width || '?', v.height || '?', v.streamCodec || '?']), 'ok'],
+  'camera-stream-silent': () => [t('参数都对、码流没发：一个包都没到'), 'bad'],
+  'camera-stream-not-config': () => [t('设备那侧这路流就没配出来'), 'bad'],
+  'camera-auth-required': () => [t('取流被认证挡住：先核对摄像头账号密码'), 'warn'],
+  'camera-stream-unreachable': () => [t('连都连不上：网络或端口这一层就没通'), 'bad'],
+  'camera-subnet-empty': () => [t('扫网段一个信号都没有'), 'bad'],
+  'camera-not-identified': () => [t('网段有人但没设备自报是摄像头'), 'warn'],
+  'camera-host-broken': (v) => [t('本机自己就断在 {0}，后面的测量不可信', [CK_STEP[v.first] ? CK_STEP[v.first] : v.first || '?']), 'bad'],
+  'scene-inconclusive': () => [t('现有证据答不出结论'), 'warn'],
+  'capture-blocked-by-precheck': () => [t('预检判权限不够，抓包没起'), 'bad'],
+  'capture-empty': () => [t('抓到了包但一个外部目标都没有：在抓包期间操作一下目标 App 再跑一次'), 'warn'],
+  'targets-named-found': (v) => [t('这台 App 连了 {0} 个域名，主用 {1} 个', [v.targetCount, v.namedCount]), 'ok'],
+  'targets-unnamed-only': () => [t('有外部目标但没认出域名：操作着 App 再抓一次'), 'warn'],
+  'dualstack-v6-fallback': () => [t('v6 看着通但应用在回落 v4'), 'warn'],
+  'dualstack-v4-fallback': () => [t('只有 v6 出得去，v4 出不了网'), 'bad'],
+  'network-all-good': () => [t('网络正常'), 'ok'],
+  'network-degraded': () => [t('网络通，但有几项要注意'), 'warn'],
+  'devices-identified': (v) => [t('在线 {0} 台：认出身份 {1} 台', [v.identified + v.unidentified, v.identified]), 'ok'],
+  'devices-unidentified': () => [t('网段有人但全都认不出身份'), 'warn'],
+  'devices-no-hosts': () => [t('扫描一个信号都没有'), 'bad'],
+};
+// broken-at-* 是一族：断在哪一步按体检那张表翻译
+function scenSay(code, v) {
+  if (code && code.startsWith('network-broken-at-')) {
+    const step = code.slice('network-broken-at-'.length);
+    return [t('出网断了：断在 {0}', [CK_STEP[step] ? CK_STEP[step] : step]), 'bad'];
+  }
+  const f = SCEN_SAY[code];
+  return f ? f(v || {}) : null;
+}
+
+// 一步的判定话术：剧本特有的码在这张表；工具自己的码先查剧本表、再回落到
+// 已有判定码表（CK_TOP / SUBNET_CODE / RTSP_CODE / DEVICE_CODE）—— 同一个码两处话术一致。
+const SCEN_STEP_SAY = {
+  'capture-running': () => [t('抓包跑起来了'), 'ok'],
+  'capture-running-lossy': () => [t('抓包在收，但内核报了丢包：环小了'), 'warn'],
+  'capture-stopped': () => [t('抓包停了，账在这一步上'), 'ok'],
+  'capture-no-privilege': () => [t('抓包没起来：没有管理员权限'), 'bad'],
+  'capture-targets': (v) => {
+    let named = 0;
+    for (const tg of v.targets || []) if (tg && tg.name) named++;
+    return [t('这台 App 连了 {0} 个域名，主用 {1} 个', [(v.targetCount || 0), named]), 'ok'];
+  },
+  'step-no-verdict': () => [t('没问出去'), ''],
+};
+function stepSay(code, v) {
+  const f = SCEN_STEP_SAY[code];
+  if (f) return f(v || {});
+  if (code && code.startsWith('broken-at-')) {
+    const step = code.slice('broken-at-'.length);
+    return [t('本机断在 {0}', [CK_STEP[step] ? CK_STEP[step] : step]), 'bad'];
+  }
+  const tb = CK_TOP[code] || SUBNET_CODE[code] || RTSP_CODE[code] || DEVICE_CODE[code];
+  if (tb) return [tb[0], tb[1]];
+  return null;
+}
+
+// 跳过原因码：为什么没问，一条条说清（不许把「跳过」糊成「失败」或「没这步」）。
+const SCEN_SKIP_SAY = {
+  'no-stream-url': t('没有可探的流地址：开会话时没给 rtspUrl，识别也没问到'),
+  'precheck-blocked': t('预检拦住了：先解决权限再跑'),
+  'capture-not-started': t('抓包没起来，后面这两步没得问'),
+  'device-not-given': t('没给登记的设备编号，这步跳过'),
+  'device-not-registered': t('那台设备没登记，这步跳过'),
+  'log-command-not-given': t('没给日志命令，这步跳过'),
+  'remote-not-ready': t('远端还没就绪，这步跳过'),
+  'no-hosts': t('扫描一个信号都没有，这步跳过'),
+  'no-mac': t('扫描没问到 MAC，厂商这一问跳过'),
+};
+// 聚合建议键：判定码附带的修法，人话。
+const SCEN_HINT_SAY = {
+  'match-codec-or-reencode': t('把下游配置改成流现在的编码，或在源侧转码'),
+  'check-downstream-player': t('去查下游播放端：流是通的，问题在那头'),
+  'recheck-camera-credentials': t('核对这台摄像头的账号密码，再重试取流'),
+  'grant-privilege-and-rerun': t('授权后重跑：没有权限抓包起不来'),
+  'operate-target-app-and-recapture': t('抓包期间操作一下目标 App，再抓一次'),
+  'check-v6-path-or-disable-ipv6': t('查 v6 的路，或先把 IPv6 关掉再试'),
+  'probe-stream-by-url': t('拿识别问到的 rtsp:// 地址去探流'),
+};
+
+/* ── 依据数字：values 里的现场数字原样印，不在界面里算第二本账 ── */
+const VC_HIDE = new Set(['items', 'targets', 'devices', 'answers', 'dnsQuestions', 'interfaces',
+  'hosts', 'hints', 'params', 'steps', 'result', 'args', 'scenes', 'evidence', 'subnets',
+  'skippedSelf', 'skippedIface', 'serverNames', 'progress', 'tracks', 'profiles', 'rtp',
+  'index', 'elapsedMs', 'startedAt', 'finishedAt', 'status', 'id', 'tool', 'skipCode',
+  'verdict', 'error', 'session', 'scene', 'sceneName', 'createdAt', 'abortedAt', 'domain', 'goos']);
+function vcFacts(values) {
+  const out = [];
+  for (const [k, x] of Object.entries(values || {})) {
+    if (VC_HIDE.has(k) || x == null) continue;
+    if (typeof x === 'object') continue;
+    out.push([k, x]);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+/* ── verdict-card：判定先行的结论卡（1.0 §2）──
+ *   结构：图标 + 判定词 pill + 一句话结论 + 依据数字 + 下一步按钮 + 原始数据折叠。
+ *   判定色映射 ok→绿 / warn→金 / bad→红 / 未知→灰；失败态必须两行式。 */
+function mkVerdict(o) {
+  const card = document.createElement('div');
+  card.className = 'card verdict-card dim';
+  const ch = document.createElement('div');
+  ch.className = 'ch';
+  const ic = document.createElement('span');
+  ic.className = 'v-ic';
+  ic.innerHTML = '<svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8.5l4 4L14 4"/></svg>';
+  const tt = document.createElement('b');
+  tt.textContent = o.title || '';
+  const pill = document.createElement('span');
+  pill.className = 'pill';
+  pill.style.marginLeft = 'auto';
+  ch.append(ic, tt, pill);
+  const cb = document.createElement('div');
+  cb.className = 'cb';
+  if (o.ask) {
+    const p = document.createElement('p');
+    p.className = 'hint';
+    p.style.margin = '0 0 4px';
+    p.textContent = o.ask;
+    cb.appendChild(p);
+  }
+  card.append(ch, cb);
+
+  const acts = () => {
+    const row = document.createElement('div');
+    row.className = 'v-acts';
+    for (const n of o.next || []) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn' + (n.pri ? ' primary' : '');
+      b.textContent = n.label;
+      b.onclick = n.fn;
+      row.appendChild(b);
+    }
+    return row;
+  };
+  const copyBtn = (text) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn';
+    b.textContent = t('复制结论');
+    b.onclick = async () => {
+      try { await navigator.clipboard.writeText(text); toast(t('已复制')); }
+      catch (_) { toast(text); }
+    };
+    return b;
+  };
+  const details = (raw) => {
+    const d = document.createElement('details');
+    d.style.marginTop = '10px';
+    const s = document.createElement('summary');
+    s.className = 'dim';
+    s.textContent = t('原始数据');
+    const pre = document.createElement('pre');
+    pre.className = 'dim';
+    pre.textContent = JSON.stringify(raw, null, 2);
+    d.append(s, pre);
+    return d;
+  };
+
+  const api = {
+    card,
+    empty() {
+      card.className = 'card verdict-card dim';
+      pill.className = 'pill';
+      pill.textContent = t('还没测');
+      cb.innerHTML = '';
+      const row = document.createElement('div');
+      row.className = 'v-acts';
+      if (o.run) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn primary';
+        b.textContent = t('开跑');
+        b.onclick = o.run;
+        row.appendChild(b);
+      }
+      cb.appendChild(row);
+    },
+    set(r) {
+      const cls = r.cls === 'ok' ? 'ok' : r.cls === 'warn' ? 'warn' : r.cls === 'bad' ? 'bad' : 'dim';
+      card.className = 'card verdict-card ' + cls;
+      pill.className = 'pill ' + (cls === 'bad' ? 'bad' : cls === 'warn' ? 'warn' : cls === 'ok' ? 'ok' : '');
+      pill.textContent = r.phrase || r.verdict || '';
+      cb.innerHTML = '';
+      if (o.ask) {
+        const p = document.createElement('p');
+        p.className = 'hint';
+        p.style.margin = '0 0 4px';
+        p.textContent = o.ask;
+        cb.appendChild(p);
+      }
+      // 失败两行式：为什么失败 + 现在能做什么（码原文只在下面的原始数据里）
+      if (cls === 'bad') {
+        const box = document.createElement('div');
+        box.className = 'v-bad';
+        const why = document.createElement('div');
+        why.className = 'why';
+        why.innerHTML = `<b>${esc(t('为什么失败'))}</b> ${esc(r.failWhy || r.line || r.phrase || '')}`;
+        const what = document.createElement('div');
+        what.className = 'what';
+        const nextLabel = (o.next || []).find((n) => n.pri);
+        what.innerHTML = `<b>${esc(t('现在能做什么'))}</b> ${esc(r.failWhat || (nextLabel ? t('下一步：{0}', [nextLabel.label]) : ''))}`;
+        box.append(why, what);
+        cb.appendChild(box);
+      } else if (r.line) {
+        const p = document.createElement('p');
+        p.className = 'v-line';
+        p.textContent = r.line;
+        cb.appendChild(p);
+      }
+      const facts = vcFacts(r.values);
+      if (facts.length) {
+        const f = document.createElement('div');
+        f.className = 'v-facts';
+        f.innerHTML = facts.map(([k, x]) => `<span><span class="dim">${esc(k)}</span> <b>${esc(x)}</b></span>`).join('');
+        cb.appendChild(f);
+      }
+      if (r.extra) cb.appendChild(r.extra);
+      cb.appendChild(acts());
+      const text = [pill.textContent, r.line || r.failWhy || '']
+        .concat(facts.map(([k, x]) => `${k}: ${x}`)).filter(Boolean).join('\n');
+      cb.appendChild(copyBtn(text));
+      cb.appendChild(details(r.raw || r.values || {}));
+    },
+  };
+  return api;
+}
+
+/* ── preflight-bar：跑前必看的三态预检（1.0 §3）──
+ *   进页面自动跑一次，结果缓存 5 分钟；失败不弹框，就地条内说清出路。 */
+const PRECHECK_KEY = 'netkit.precheck';
+const preCheckCache = () => {
+  try { return JSON.parse(localStorage.getItem(PRECHECK_KEY) || 'null'); } catch (_) { return null; }
+};
+function preflightBar() {
+  const card = document.createElement('div');
+  card.className = 'card preflight-bar';
+  const ch = document.createElement('div');
+  ch.className = 'ch';
+  const tt = document.createElement('b');
+  tt.textContent = t('环境预检');
+  const pill = document.createElement('span');
+  pill.className = 'pill';
+  pill.style.marginLeft = 'auto';
+  ch.append(tt, pill);
+  const cb = document.createElement('div');
+  cb.className = 'cb';
+  card.append(ch, cb);
+  let blocked = false;
+  const ITEM_LABEL = { privilege: t('管理员权限'), proxy: t('代理 / fake-ip'), dns: t('DNS 可信度') };
+  const paintOK = (items) => {
+    card.className = 'card preflight-bar ok';
+    pill.className = 'pill ok';
+    pill.textContent = t('预检通过');
+    cb.innerHTML = '';
+    for (const it of items || []) {
+      const s = document.createElement('span');
+      s.className = 'pf-item';
+      s.innerHTML = `<span class="sdot g"></span>${esc(ITEM_LABEL[it.item] || it.item)} ✓`;
+      cb.appendChild(s);
+    }
+  };
+  const paintWarn = (items) => {
+    card.className = 'card preflight-bar warn';
+    pill.className = 'pill warn';
+    cb.innerHTML = '';
+    const lines = [];
+    for (const it of items || []) {
+      if (it.item === 'proxy' && it.code === 'proxy-set') {
+        lines.push(t('检测到系统代理 {0}，抓包会绕过它', [it.facts && it.facts.proxy ? it.facts.proxy : '']) + ' ' + t('若要抓代理流量请先关代理'));
+      }
+      if (it.item === 'dns' && it.code === 'dns-fakeip') lines.push(t('解析被 fake-ip 接管：抓包表里的目标地址是代理编的号，DNS 证据不可信'));
+      if (it.item === 'dns' && it.code === 'dns-error') lines.push(t('探针域名叫不应，这一档 DNS 证据要打折'));
+      if (it.item === 'dns' && it.facts && (it.facts.localResolvers || []).length) lines.push(t('系统 DNS 落在本机：解析器多半是代理或安全软件装的'));
+      if (it.item === 'privilege' && it.code === 'unknown') lines.push(t('这一台问不出权限（不猜），起不来时抓包自己会说明'));
+    }
+    pill.textContent = t('有 {0} 项要注意', [lines.length || 1]);
+    for (const s of lines) {
+      const p = document.createElement('span');
+      p.className = 'pf-item';
+      p.innerHTML = `<span class="sdot y"></span>${esc(s)}`;
+      cb.appendChild(p);
+    }
+  };
+  const paintBad = (items) => {
+    card.className = 'card preflight-bar bad';
+    pill.className = 'pill bad';
+    pill.textContent = t('有阻断项，开跑不可用');
+    blocked = true;
+    cb.innerHTML = '';
+    const p = document.createElement('span');
+    p.className = 'pf-item';
+    p.innerHTML = `<span class="sdot r"></span>${esc(t('没有管理员权限——抓包跑不了'))}`;
+    cb.appendChild(p);
+    const grant = document.createElement('button');
+    grant.type = 'button';
+    grant.className = 'btn sm';
+    grant.textContent = t('去授权');
+    grant.onclick = () => toast(t('用管理员权限重新启动 NetKit，再回到这一页跑预检'));
+    const alt = document.createElement('button');
+    alt.type = 'button';
+    alt.className = 'btn sm';
+    alt.textContent = t('用免权限模式');
+    alt.onclick = () => toast(t('免权限这一档现在没有：可以读一份别人抓好的文件（抓包页的「打开一份现成的抓包文件」）'));
+    cb.append(grant, alt);
+    for (const it of items || []) if (it.item !== 'privilege') {
+      const s = document.createElement('span');
+      s.className = 'pf-item';
+      s.innerHTML = `<span class="sdot ${it.code === 'dns-ok' && it.item === 'dns' ? 'g' : 'y'}"></span>${esc(ITEM_LABEL[it.item] || it.item)}`;
+      cb.appendChild(s);
+    }
+  };
+  const paint = (r) => {
+    if (!r.ok) {
+      card.className = 'card preflight-bar warn';
+      pill.className = 'pill warn';
+      pill.textContent = t('预检失败：{0}', [r.message || r.error || '']);
+      cb.innerHTML = '';
+      return false;
+    }
+    if (r.verdict === 'precheck-ok') { paintOK(r.values.items); return true; }
+    if (r.verdict === 'precheck-limited') { paintWarn(r.values.items); return true; }
+    paintBad(r.values.items);
+    return false;
+  };
+  const run = async () => {
+    const c = preCheckCache();
+    if (c && Date.now() - c.at < 5 * 60000) { paint(c.r); return blocked; }
+    pill.className = 'pill';
+    pill.textContent = t('预检中…');
+    cb.innerHTML = '';
+    const r = await call('net.precheck');
+    try { localStorage.setItem(PRECHECK_KEY, JSON.stringify({ at: Date.now(), r })); } catch (_) { /* 存不上就每次现跑 */ }
+    paint(r);
+    return blocked;
+  };
+  return { card, run, isBlocked: () => blocked };
+}
+
+/* ── 一步一行：ti2 骨架 + sdot 四态 + pill/pbar ── */
+function scenRow(st) {
+  const row = document.createElement('div');
+  row.className = 'ti2';
+  const dot = document.createElement('span');
+  const pill = document.createElement('span');
+  pill.className = 'pill';
+  let cls = 'dim';
+  let text = st && st.tool ? esc(st.tool) : '';
+  if (!st) { // 还没轮到
+    dot.className = 'sdot d';
+    pill.className = 'pill';
+    pill.textContent = t('待执行');
+  } else if (st.status === 'done') {
+    const say = stepSay(st.verdict, st.values) || [t('已完成'), 'ok'];
+    cls = say[1] === 'ok' ? 'g' : say[1] === 'warn' ? 'y' : say[1] === 'bad' ? 'r' : 'd';
+    dot.className = 'sdot ' + cls;
+    pill.className = 'pill ' + (say[1] === 'ok' ? 'ok' : say[1] === 'warn' ? 'warn' : say[1] === 'bad' ? 'bad' : '');
+    pill.textContent = t('已完成');
+    text = `${esc(st.id)} · ${esc(st.tool || '')} <span class="dim">${esc(say[0])}</span>`;
+  } else if (st.status === 'skipped') {
+    dot.className = 'sdot d';
+    pill.className = 'pill';
+    pill.textContent = t('已跳过');
+    text = `${esc(st.id)} <span class="dim">${esc(SCEN_SKIP_SAY[st.skipCode] || st.skipCode || t('没问到这一步'))}</span>`;
+  } else if (st.status === 'failed') {
+    dot.className = 'sdot r';
+    pill.className = 'pill bad';
+    pill.textContent = t('失败');
+    text = esc(st.id);
+  } else if (st.status === 'aborted') {
+    dot.className = 'sdot d';
+    pill.className = 'pill';
+    pill.textContent = t('已取消');
+    text = esc(st.id);
+  } else if (st.status === 'running') {
+    dot.className = 'sdot y blink';
+    pill.textContent = t('进行中');
+    text = `${esc(st.id)} · ${esc(t('正在问 {0}', [st.tool || '']))}`;
+  } else {
+    dot.className = 'sdot d';
+    pill.className = 'pill';
+    pill.textContent = t('待执行');
+  }
+  const nm = document.createElement('span');
+  nm.className = 'nm';
+  nm.innerHTML = `<b>${esc(String((st && st.index) != null ? st.index + 1 : ''))}. ${text}</b>`;
+  row.append(dot, nm);
+  if (st && st.status === 'failed') row.appendChild(pill);
+  else if (st && st.status === 'running') {
+    const bar = document.createElement('span');
+    bar.className = 'stbar';
+    bar.innerHTML = '<i></i>';
+    row.append(bar, pill);
+  } else row.appendChild(pill);
+  return row;
+}
+function scenConcl(st, onRetry, onSkip) {
+  const d = document.createElement('div');
+  d.className = 'st-concl';
+  if (st.status === 'done') {
+    const say = stepSay(st.verdict, st.values) || [t('已完成'), 'ok'];
+    const facts = vcFacts(st.values);
+    d.textContent = say[0] + (facts.length ? ' · ' + facts.map(([k, x]) => `${k} ${x}`).join(' · ') : '');
+  } else if (st.status === 'failed') {
+    // 失败两行式 + [重试本步] [跳过并继续]
+    const box = document.createElement('div');
+    box.className = 'st-bad';
+    const why = document.createElement('div');
+    why.innerHTML = `<b>${esc(t('为什么失败'))}</b> ${esc(st.error || t('没问出去'))}`;
+    const what = document.createElement('div');
+    what.className = 'what';
+    what.innerHTML = `<b>${esc(t('现在能做什么'))}</b> ${esc(t('重跑一场，或跳过这一步接着走后面还没问的'))}`;
+    const acts = document.createElement('div');
+    acts.style.marginTop = '6px';
+    acts.style.display = 'flex';
+    acts.style.gap = '8px';
+    const b1 = document.createElement('button');
+    b1.type = 'button';
+    b1.className = 'btn sm';
+    b1.textContent = t('重试本步');
+    b1.onclick = onRetry;
+    const b2 = document.createElement('button');
+    b2.type = 'button';
+    b2.className = 'btn sm';
+    b2.textContent = t('跳过并继续');
+    b2.onclick = onSkip;
+    acts.append(b1, b2);
+    box.append(why, what, acts);
+    d.appendChild(box);
+  } else if (st.status === 'skipped') {
+    d.textContent = SCEN_SKIP_SAY[st.skipCode] || st.skipCode || t('没问到这一步');
+  }
+  return d;
+}
+
+/* ── 执行视图 ── */
+async function renderScenario(root) {
+  const sel = (pending && pending.scene) || scenSel;
+  if (!sel || !SCEN_UI.some((x) => x.id === sel)) { await renderScenIndex(root); return; }
+  scenSel = sel;
+  const meta = SCEN_UI.find((x) => x.id === sel);
+
+  // ① 预检条：进页面自动跑一次（缓存 5 分钟）
+  const pf = preflightBar();
+  root.appendChild(pf.card);
+  pf.run().catch(() => { /* 预检问不到就保持条内原样，不弹框 */ });
+
+  // ② 剧本参数区
+  const pc = scenParamCard(meta, pf);
+  root.appendChild(pc.card);
+
+  // ③④ 时间线 + 完成态（跑起来才有）
+  const area = document.createElement('div');
+  root.appendChild(area);
+  scenAttachRun(area, meta);
+}
+
+function scenParamCard(meta, pf) {
+  const h = SCEN_HIST[meta.id] || {};
+  const card = document.createElement('div');
+  card.className = 'card';
+  const ch = document.createElement('div');
+  ch.className = 'ch';
+  const tt = document.createElement('b');
+  tt.textContent = meta.title;
+  const pill = document.createElement('span');
+  pill.className = 'pill';
+  pill.textContent = t('预计耗时约 {0} 秒', [meta.secs]);
+  pill.style.marginLeft = 'auto';
+  ch.append(tt, pill);
+  const cb = document.createElement('div');
+  cb.className = 'cb';
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.style.flexWrap = 'wrap';
+  for (const k of meta.params) {
+    const d = document.createElement('div');
+    const lab = document.createElement('label');
+    lab.textContent = SCEN_PARAM_LABEL[k] || k;
+    const inp = document.createElement('input');
+    inp.dataset.pkey = k;
+    if (h.params && h.params[k]) inp.value = String(h.params[k]);
+    if (k === 'password') inp.type = 'password';
+    d.append(lab, inp);
+    row.appendChild(d);
+  }
+  const acts = document.createElement('div');
+  acts.style.cssText = 'display:flex;gap:10px;margin-top:12px;flex-wrap:wrap;align-items:center';
+  const go = document.createElement('button');
+  go.type = 'button';
+  go.className = 'btn primary';
+  go.textContent = t('开跑');
+  const hist = SCEN_HIST[meta.id];
+  if (hist && hist.session && !hist.finished && !hist.aborted && hist.done) {
+    const cont = document.createElement('button');
+    cont.type = 'button';
+    cont.className = 'btn';
+    cont.textContent = t('继续上次（第 {0} 步）', [hist.done + 1]);
+    cont.onclick = () => scenStart(meta, collect(), hist.session);
+    acts.appendChild(cont);
+  }
+  acts.appendChild(go);
+  cb.append(row, acts);
+  card.append(ch, cb);
+  const collect = () => {
+    const params = {};
+    for (const inp of card.querySelectorAll('input[data-pkey]')) {
+      const v = inp.value.trim();
+      if (v) params[inp.dataset.pkey] = v;
+    }
+    return params;
+  };
+  go.onclick = async () => {
+    if (scenRun && !scenRun.stopped && !scenRun.finished) { toast(t('另一个剧本在跑，先处理或取消')); return; }
+    // 阻断时开跑钮不起作用：出路按钮（去授权/免权限）始终可点
+    if (await pf.run()) return;
+    scenStart(meta, collect(), '');
+  };
+  return { card, collect };
+}
+
+async function scenStart(meta, params, sessionId) {
+  scenWaiting = null;
+  let steps = null;
+  let session = sessionId;
+  if (session) {
+    const st = await call('net.scenario.status', { session });
+    if (st.ok) steps = st.values.steps;
+    else { session = ''; scenNote(meta.id, { session: '' }); }
+  }
+  if (!session) {
+    const o = await call('net.scenario.open', { scene: meta.id, params });
+    if (!o.ok) { toast(t('剧本开不了：{0}', [o.message || o.error || ''])); return; }
+    session = o.values.id;
+    steps = o.values.steps;
+    scenNote(meta.id, { session, params, done: 0, total: steps.length, finished: false, aborted: false, at: Date.now() });
+  }
+  scenRun = { scene: meta.id, session, steps, paused: false, stopped: false, finished: false, failed: null, el: null };
+  if (scenSel === meta.id) { await show(); }
+  scenLoop();
+}
+
+/* 把在跑的那一场画进当前页：换页回来时从账里重建，不重跑一步。 */
+function scenAttachRun(area, meta) {
+  const R = scenRunOf(meta.id);
+  const tl = document.createElement('div');
+  tl.className = 'card step-timeline';
+  if (!R) { tl.style.display = 'none'; area.appendChild(tl); return; }
+  const ch = document.createElement('div');
+  ch.className = 'ch';
+  const tt = document.createElement('b');
+  tt.textContent = t('步骤时间线');
+  const pill = document.createElement('span');
+  pill.className = 'pill';
+  pill.style.marginLeft = 'auto';
+  const stop = document.createElement('button');
+  stop.type = 'button';
+  stop.className = 'btn sm ghost';
+  stop.textContent = t('取消剧本');
+  stop.onclick = async () => {
+    const ok = await confirmModal(t('取消剧本'), [esc(t('没问到的步骤会标成「已取消」，已问到的数据保留，报告还能出。'))], t('取消剧本'));
+    if (!ok) return;
+    await call('net.scenario.abort', { session: R.session });
+    R.stopped = true;
+    scenWaiting = null;
+    scenNote(meta.id, { aborted: true, finished: true, at: Date.now() });
+    refreshRunning();
+    await show();
+  };
+  ch.append(tt, pill, stop);
+  const body = document.createElement('div');
+  body.className = 'cb';
+  tl.append(ch, body);
+  area.appendChild(tl);
+  R.el = { pill, body };
+  scenPaint(meta, area);
+}
+
+/* 时间线重画：账在 scenRun.steps，画只是照着账印。 */
+function scenPaint(meta, area) {
+  const R = scenRunOf(meta.id);
+  if (!R || !R.el || !R.el.body.isConnected) return;
+  const { pill, body } = R.el;
+  body.innerHTML = '';
+  const onRetry = () => {
+    // 后端没有「只重跑一步」：重试 = 中止这场、用同一组参数重开一场（这一场跑不动的那步多数会再遇到，参数可改）
+    scenRestart(meta);
+  };
+  const onSkip = () => {
+    // 跳过并继续：失败的那步停在账上，接着跑后面还没问的
+    scenRun.failed = null;
+    scenLoop();
+  };
+  const steps = R.steps || [];
+  for (const st of steps) {
+    if (!st) continue;
+    body.appendChild(scenRow(st));
+    if (st.status === 'failed' || st.status === 'skipped' || st.status === 'done') {
+      body.appendChild(scenConcl(st, onRetry, onSkip));
+    }
+  }
+  if (scenWaiting && scenWaiting.scene === meta.id) body.appendChild(scenWaitBar(meta));
+  // 完成态
+  if (R.finished) scenSummary(meta, area);
+}
+
+function scenWaitBar(meta) {
+  const bar = document.createElement('div');
+  bar.className = 'wait-bar';
+  const txt = document.createElement('div');
+  txt.className = 'wait-txt';
+  txt.innerHTML = `<b>${esc(t('需要你操作'))}</b><br>${esc(t('现在去操作目标 App——打开它、做你平时会做的事，大概 30 秒'))}。`
+    + esc(t('抓包在这边自己记，你回来点「好了」'));
+  const acts = document.createElement('div');
+  acts.className = 'wait-acts';
+  const done = document.createElement('button');
+  done.type = 'button';
+  done.className = 'btn primary';
+  done.textContent = t('我做完了 →');
+  done.onclick = () => { scenWaiting = null; scenRun.paused = false; refreshRunning(); scenLoop(); };
+  const later = document.createElement('button');
+  later.type = 'button';
+  later.className = 'btn';
+  later.textContent = t('再等等');
+  later.onclick = () => toast(t('抓包在这边自己记，你回来点「好了」'));
+  const skip = document.createElement('button');
+  skip.type = 'button';
+  skip.className = 'btn';
+  skip.textContent = t('跳过这步');
+  skip.onclick = () => { scenWaiting = null; scenRun.paused = false; refreshRunning(); scenLoop(); };
+  acts.append(done, later, skip);
+  bar.append(txt, acts);
+  return bar;
+}
+
+async function scenRestart(meta) {
+  if (!scenRun) return;
+  await call('net.scenario.abort', { session: scenRun.session }).catch(() => {});
+  const h = SCEN_HIST[meta.id] || {};
+  scenWaiting = null;
+  scenRun.stopped = true;
+  scenStart(meta, h.params || {}, '');
+}
+
+async function scenLoop() {
+  const R = scenRun;
+  if (!R || R.paused || R.stopped) return;
+  const meta = SCEN_UI.find((x) => x.id === R.scene);
+  for (;;) {
+    if (R !== scenRun || R.paused || R.stopped) return;
+    const s = await call('net.scenario.step', { session: R.session });
+    if (!s.ok) {
+      // 没有待跑的了 / 会话没了：拿 status 收尾，不瞎猜
+      const st = await call('net.scenario.status', { session: R.session });
+      if (st.ok && st.values.progress && st.values.progress.finished) {
+        R.finished = true;
+        scenNote(R.scene, { finished: true, at: Date.now() });
+      } else if (st.ok && st.values.aborted) {
+        R.stopped = true;
+      } else {
+        scenNote(R.scene, { session: '' });
+        R.stopped = true;
+      }
+      scenPaint(meta, scenArea());
+      return;
+    }
+    const step = s.values;
+    R.steps[step.index] = step;
+    const p = step.progress || {};
+    scenNote(R.scene, { done: (p.done || 0) + (p.failed || 0) + (p.skipped || 0), total: p.total || R.steps.length, at: Date.now() });
+    scenPaint(meta, scenArea());
+    if (step.status === 'failed') { R.failed = step; return; } // 失败即停，等人在时间线里挑「重试/跳过」
+    if ((step.hints || []).includes('operate-target-app-during-capture') && step.status === 'done') {
+      scenWaiting = { scene: R.scene, session: R.session };
+      R.paused = true;
+      refreshRunning();
+      scenPaint(meta, scenArea());
+      return;
+    }
+    if (p.finished) {
+      R.finished = true;
+      scenNote(R.scene, { finished: true, at: Date.now() });
+      scenPaint(meta, scenArea());
+      return;
+    }
+  }
+}
+// 当前页的挂载点：不在这一页时返回 null（画了也没人看）
+function scenArea() {
+  const el = scenRun && scenRun.el;
+  return el && el.body.isConnected ? el.body.parentElement.parentElement : null;
+}
+
+/* ── 完成态汇总卡：大字判定 + 三列小结 + 导出/复制/重跑（1.0 §1.4）── */
+function scenSummary(meta, area) {
+  if (!area || !area.isConnected) return;
+  const old = area.querySelector('.scen-summary');
+  if (old) old.remove();
+  const R = scenRun;
+  const p = (R && R.lastP) || null;
+  const card = document.createElement('div');
+  card.className = 'card scen-summary';
+  area.appendChild(card);
+  (async () => {
+    const st = await call('net.scenario.status', { session: R.session });
+    if (!st.ok) return;
+    const pr = st.values.progress || {};
+    R.lastP = pr;
+    const say = pr.concluded ? (scenSay(pr.verdict, pr.values) || [pr.verdict, '']) : [t('没问到这一步'), ''];
+    const cls = say[1] === 'ok' ? 'ok' : say[1] === 'warn' ? 'warn' : say[1] === 'bad' ? 'bad' : 'dim';
+    card.className = 'card scen-summary verdict-card ' + cls;
+    const ch = document.createElement('div');
+    ch.className = 'ch';
+    const tt = document.createElement('b');
+    tt.textContent = t('结论汇总');
+    ch.appendChild(tt);
+    const cb = document.createElement('div');
+    cb.className = 'cb';
+    const big = document.createElement('p');
+    big.style.cssText = 'font-size:15px;font-weight:600;margin:2px 0 10px';
+    big.textContent = say[0];
+    cb.appendChild(big);
+    // 三列小结：发现了什么 / 断在哪 / 建议 —— 全部来自聚合 values，不编
+    const vals = pr.values || {};
+    const found = [];
+    for (const k of ['identified', 'unidentified', 'targetCount', 'namedCount', 'flowCount']) {
+      if (vals[k] != null) found.push(`${k} ${vals[k]}`);
+    }
+    const broke = [vals.first && (CK_STEP[vals.first] ? CK_STEP[vals.first] : vals.first),
+      vals.streamCodec && t('流是 {0}', [vals.streamCodec]),
+      vals.streamSkip && SCEN_SKIP_SAY[vals.streamSkip],
+      vals.captureSkip && SCEN_SKIP_SAY[vals.captureSkip]].filter(Boolean);
+    const hints = (vals.hints || []).map((x) => SCEN_HINT_SAY[x] || x);
+    const col = (k, v) => `<div style="flex:1 1 220px;min-width:0"><label>${esc(k)}</label><div style="font-size:12.5px">${v || '—'}</div></div>`;
+    const cols = document.createElement('div');
+    cols.className = 'row';
+    cols.style.flexWrap = 'wrap';
+    cols.innerHTML = col(t('发现了什么'), esc(found.join(' · ')))
+      + col(t('断在哪'), esc(broke.join(' · ')))
+      + col(t('建议'), esc(hints.join('；')));
+    cb.appendChild(cols);
+    const acts = document.createElement('div');
+    acts.style.cssText = 'display:flex;gap:10px;margin-top:14px;flex-wrap:wrap';
+    const exp = document.createElement('button');
+    exp.type = 'button';
+    exp.className = 'btn primary';
+    exp.textContent = t('导出诊断报告');
+    exp.onclick = () => scenExport(meta, cb);
+    const cp = document.createElement('button');
+    cp.type = 'button';
+    cp.className = 'btn';
+    cp.textContent = t('复制结论');
+    cp.onclick = async () => {
+      const text = `${meta.title}\n${say[0]}\n${found.join(' · ')}\n${broke.join(' · ')}\n${hints.join('；')}`;
+      try { await navigator.clipboard.writeText(text); toast(t('已复制')); } catch (_) { toast(text); }
+    };
+    const re = document.createElement('button');
+    re.type = 'button';
+    re.className = 'btn';
+    re.textContent = t('重跑');
+    re.onclick = () => scenStart(meta, (SCEN_HIST[meta.id] || {}).params || {}, '');
+    const home = document.createElement('button');
+    home.type = 'button';
+    home.className = 'btn';
+    home.textContent = t('回到首页');
+    home.onclick = () => goto('home');
+    acts.append(exp, cp, re, home);
+    cb.appendChild(acts);
+    card.append(ch, cb);
+  })().catch(() => { /* status 问不到就保持骨架，不画假结论 */ });
+}
+
+async function scenExport(meta, cb) {
+  const R = scenRun;
+  if (!R) return;
+  const old = cb.querySelector('.scen-export');
+  if (old) old.remove();
+  const r = await call('net.scenario.report', { session: R.session, label: meta.title });
+  const box = document.createElement('div');
+  box.className = 'scen-export';
+  box.style.marginTop = '10px';
+  if (!r.ok || r.verdict !== 'report-written') {
+    box.className = 'scen-export hint';
+    box.textContent = t('报告还没有生成：剧本还在跑或已取消') + (r.message ? ' · ' + r.message : '');
+    cb.appendChild(box);
+    return;
+  }
+  scenNote(meta.id, { report: r.values.path, reportAt: Date.now() });
+  toast(t('已导出到 {0}', [r.values.path]));
+  const line = document.createElement('div');
+  line.style.cssText = 'display:flex;gap:10px;align-items:center;flex-wrap:wrap';
+  const path = document.createElement('code');
+  path.className = 'dim';
+  path.textContent = r.values.path;
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'btn sm';
+  open.textContent = t('打开所在文件夹');
+  open.onclick = () => { if (window.netkit && window.netkit.openPath) window.netkit.openPath(r.values.dir); };
+  line.append(path, open);
+  box.appendChild(line);
+  cb.appendChild(box);
+}
+
+/* ── 入口层：四张场景卡 + 历史 + 报告去向 ── */
+async function renderScenIndex(root) {
+  scenSel = '';
+  const list = await call('net.scenario.list');
+  const scenes = (list.ok && list.values.scenes) || [];
+  const stepCount = {};
+  for (const s of scenes) stepCount[s.id] = (s.steps || []).length;
+  const head = document.createElement('div');
+  head.style.cssText = 'display:flex;align-items:baseline;gap:10px;margin:2px 0 10px';
+  head.innerHTML = `<b style="font-size:13.5px">${esc(t('四条场景剧本'))}</b>`
+    + `<span class="hint" style="margin:0">${esc(t('挑一条，从入口到开跑两步'))}</span>`;
+  root.appendChild(head);
+  const cards = document.createElement('div');
+  cards.className = 'taskcards';
+  for (const x of SCEN_UI) {
+    const run = scenRunOf(x.id);
+    const h = SCEN_HIST[x.id];
+    const sub = run ? t('正在跑')
+      : (h && h.done && !h.finished && !h.aborted ? t('上次跑到第 {0} 步 · {1}', [h.done, stampOf(h.at)]) : x.sub);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'taskcard' + (x.rec ? ' rec' : '') + (scenRun && !run ? ' dim' : '');
+    b.innerHTML = `<span class="ti-ic">${taskIco(x.d)}</span><b>${esc(x.title)}${x.rec ? `<i class="rec-tag">${esc(t('推荐'))}</i>` : ''}</b><span>${esc(sub)}</span>`
+      + `<span class="go">${esc(t('开始 ›'))}</span>`
+      + (run ? `<span class="chip"><span class="sdot y"></span>${esc(t('正在跑'))}</span>` : '');
+    b.title = (!h && stepCount[x.id]) ? t('第一次跑这个剧本？它会自己跑完全部 {0} 步，你只在需要动手时被叫一下。', [stepCount[x.id] || '?']) : '';
+    b.onclick = () => goto('scenario', { scene: x.id });
+    cards.appendChild(b);
+  }
+  root.appendChild(cards);
+  if (!list.ok) {
+    const e = document.createElement('p');
+    e.className = 'hint';
+    e.style.marginTop = '10px';
+    e.textContent = t('后端还没有剧本会话这一问（net.scenario.list）：更新后端后再来。');
+    root.appendChild(e);
+  }
+  // 报告去向：导出过哪些、都在哪（无历史 → 空态即引导）
+  const rep = document.createElement('div');
+  rep.className = 'card';
+  const rch = document.createElement('div');
+  rch.className = 'ch';
+  const rtt = document.createElement('b');
+  rtt.textContent = t('导出诊断报告');
+  rch.appendChild(rtt);
+  const rcb = document.createElement('div');
+  rcb.className = 'cb';
+  const exported = Object.entries(SCEN_HIST).filter(([, h]) => h.report);
+  if (!exported.length) {
+    rcb.innerHTML = `<p class="hint" style="margin:0">${esc(t('还没有导出过报告。跑完任意剧本，点「导出诊断报告」。'))}</p>`;
+  } else {
+    for (const [id, h] of exported) {
+      const m = SCEN_UI.find((x) => x.id === id);
+      const row = document.createElement('div');
+      row.className = 'ti2';
+      row.innerHTML = `<span class="sdot g"></span><span class="nm">${esc(m ? m.title : id)} · <code class="dim">${esc(h.report)}</code></span>`;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn sm ghost';
+      b.textContent = t('打开所在文件夹');
+      b.onclick = () => { if (window.netkit && window.netkit.openPath) window.netkit.openPath(h.report); };
+      row.appendChild(b);
+      rcb.appendChild(row);
+    }
+  }
+  rep.append(rch, rcb);
+  root.appendChild(rep);
+}
+
+/* ── VC_FEED：四个核心工具页的 verdict-card 首屏由各自的卡喂（同一个码同一套话术）── */
+const VC_FEED = {};
 
 /* ── 第一次用：三步上手 ──
  * 只做三件事：配外观（去设置）、跑一次体检、认识模式。每一颗钮都是导航或真工具入口。
