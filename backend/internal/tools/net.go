@@ -33,6 +33,7 @@ var localTools = []ots.Tool{
 	peerCaptureProbeTool, peerCaptureStartTool, peerCaptureStatusTool, peerCaptureStopTool,
 	bandwidthTopTool, topologyTool,
 	diagBundleTool, troubleshootTool,
+	precheckTool,
 }
 
 // Register 把本包的工具装进注册表。
@@ -44,6 +45,7 @@ func Register(r *ots.Registry) {
 	RegisterRemote(r)
 	RegisterPlaybooks(r)
 	RegisterPortal(r)
+	RegisterScenarios(r)
 }
 
 // version 是本机跑的产品版本，由 main 在启动时装进来（编译台注入，本地构建是 dev）。
