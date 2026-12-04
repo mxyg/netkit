@@ -11752,7 +11752,7 @@ async function renderSettings(root) {
     <h2>${esc(t('关于'))}</h2>
     <table>
       <tr><td class="dim">${esc(t('产品'))}</td><td>${esc(t('昱弘网通 NetKit'))}</td></tr>
-      <tr><td class="dim">${esc(t('界面版本'))}</td><td>0.4.0</td></tr>
+      <tr><td class="dim">${esc(t('界面版本'))}</td><td>1.0.0</td></tr>
       <tr><td class="dim">${esc(t('界面语言'))}</td><td>${esc((LANGS.find((l) => l.id === I18N.lang) || LANGS[0]).name)}</td></tr>
       <tr><td class="dim">${esc(t('主题'))}</td><td>${esc(theme === 'system' ? t('跟随系统') : theme === 'dark' ? t('深色') : t('浅色'))}</td></tr>
     </table>
