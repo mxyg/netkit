@@ -104,6 +104,9 @@ func (fl *Flow) scanApp(f Frame, dir int, payload []byte, at time.Time) {
 // frameTCP 从这一方向的连续缓冲里把报文一条条切出来。
 func (fl *Flow) frameTCP(dir int, at time.Time) {
 	fl.sniffTCP()
+	// ★ 定口与读 SNI 是两件事，不许互相顶替：443 上按端口定成 https 之后，
+	//   报文一条也切不出来（内容加密），但 ClientHello 里的域名仍然是明文的。
+	fl.sniffTLS()
 	if !hasDecoder(fl.App) {
 		return // 只是端口上像（ssh、rdp、加密的 tls）：没有专解就别切，切出来的每一条都是噪音
 	}

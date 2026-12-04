@@ -179,8 +179,15 @@ type Flow struct {
 	// 不然一张脏包喂进来的表会显示「只有一路、一路没丢」。
 	RTPSkipped int
 
-	App       string // 认出的是什么应用协议，空 = 认不出
-	AppBy     string // "内容" / "端口"：只靠端口认出来的一律标上，不冒充拆过
+	App   string // 认出的是什么应用协议，空 = 认不出
+	AppBy string // "内容" / "端口"：只靠端口认出来的一律标上，不冒充拆过
+
+	// ServerNames 是客户端在 TLS ClientHello 里**自己声称**要连的名字（SNI）。
+	// ★ 不是证书里的名字，也不证明这条流真的属于这个域名；只是握手里的明文字段。
+	//   没有值只说明「这一份包里没看见」，不等于「这条流没有域名」（见 app_tls.go）。
+	ServerNames []string
+	ALPN        []string // 同一条握手里客户端说想用的上层协议：h2 / http/1.1 …
+
 	Messages  []Message
 	Findings  []Finding
 	Notes     []string
@@ -200,6 +207,7 @@ type Flow struct {
 	consumed    [2]int                 // 应用层已经切到哪一字节了（不重复出报文）
 	seqMethod   map[string]string      // 「方向 + CSeq」→ 请求的方法：回包行没写方法，靠它补（见 app_emit.go）
 	tcpSniffed  bool                   // TCP 上已经试过定口：不试第二次，那是每一包重看一遍开头
+	tlsSniffed  bool                   // 已经试过读 ClientHello（见 app_tls.go）
 	maxMessages int
 	maxFindings int
 }

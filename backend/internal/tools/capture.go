@@ -1016,6 +1016,12 @@ func flowRow(fl *flow.Flow) map[string]any {
 		m["last"] = fl.Last.Format(time.RFC3339)
 		m["durationMs"] = fl.Duration().Milliseconds()
 	}
+	if len(fl.ServerNames) > 0 {
+		m["serverNames"] = fl.ServerNames // TLS SNI：客户端自己声称要连的名字，不是证书校验结果
+	}
+	if len(fl.ALPN) > 0 {
+		m["alpn"] = fl.ALPN
+	}
 	if fl.AMAC != "" {
 		m["amac"] = fl.AMAC
 	}
