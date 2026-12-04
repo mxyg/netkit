@@ -116,25 +116,37 @@ for (const p of pages) {
   const strings = new Set();
   const cards = [];
   for (const unit of closure(p.render)) {
-    for (const s of units.get(unit).strings) {
+    const u = units.get(unit);
+    for (const s of u.strings) {
       strings.add(s);
       // 工具名只算**函数里**出现的那些：码表是一整块文字，万一写了个像工具名的词，
       // 记进「这一页调了它」就是凭空给界面加能力。
-      if (units.get(unit).isFn && TOOLISH.test(s)) tools.add(s);
+      if (u.isFn && TOOLISH.test(s)) tools.add(s);
     }
-    if (!units.get(unit).isFn) continue;
-    const own = new Set();
-    for (const s of units.get(unit).strings) if (TOOLISH.test(s)) own.add(s);
-    for (const s of units.get(unit).strings) {
+    if (!u.isFn) continue;
+    // ★ 卡片归属按**源码顺序**：工具挂在它前面最近的一个 <h2> 名下 ——
+    //   一个函数连建几张卡时，原来把函数里全部工具灌给每一个 h2，
+    //   于是「net.interfaces」被挂到「开一路抓包」、「peer.stop」跟「peer.start」同话。
+    //   h2 之前出现的工具不挂卡（算页级），右栏落到它自己的 summary 上。
+    const cardTools = new Map(); // 标题 -> Set(工具)
+    let cur = '';
+    for (const s of u.strings) {
       H2.lastIndex = 0;
       let m;
+      let hit = false;
       while ((m = H2.exec(s))) {
         const title = m[1].trim();
         // 模板里带槽位的标题（<h2>{0}</h2> 这种）不是稳定名字，跳过 —— 宁缺勿错
         if (!title || title.includes('{')) continue;
-        cards.push({ t: title, tools: [...own].sort() });
+        cur = title;
+        hit = true;
+      }
+      if (!hit && cur && TOOLISH.test(s)) {
+        if (!cardTools.has(cur)) cardTools.set(cur, new Set());
+        cardTools.get(cur).add(s);
       }
     }
+    for (const [title, ts] of cardTools) cards.push({ t: title, tools: [...ts].sort() });
   }
   // 引用了哪几页：正文（含码表的建议语）里出现别页的中文页名
   for (const [name, id] of byName) {

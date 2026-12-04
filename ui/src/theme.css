@@ -369,9 +369,13 @@ main { overflow: auto; padding: 14px 18px 44px; min-width: 0 }
   color: var(--text); padding: 5px 8px; cursor: pointer;
 }
 .railrow:hover { border-color: var(--gold-dim) }
-.railrow code { color: var(--blue); font-size: 12px; word-break: break-all }
+.railrow code { color: var(--muted-2); font-size: 11px; word-break: break-all }
+/* ★ 右栏改版（用户反馈 2026-12-04）：主行是人话（工具 summary 摘句），命令码退成小字 */
+.railrow .rsum { color: var(--text); font-size: 12.5px; line-height: 1.35; margin-bottom: 1px }
 .railrow .cls { color: var(--muted-2); font-size: 11.5px }
 .railrow.mut { border-color: var(--red-line) }
+/* ★ 收起时整栏隐藏（用户反馈：孤零零一颗钮飘在右边不好看），入口在顶栏「能力清单」。 */
+#rail.hidden { display: none }
 
 /* ── 搜索弹层（命令面板）── */
 .find-ov { position: fixed; inset: 0; background: rgba(6, 12, 22, .55);

@@ -223,18 +223,6 @@ const PAGE_INDEX = {
   "refs": [],
   "cards": [
    {
-    "t": "在用的网卡",
-    "tools": [
-     "net.interfaces"
-    ]
-   },
-   {
-    "t": "没在用的网卡",
-    "tools": [
-     "net.interfaces"
-    ]
-   },
-   {
     "t": "路由表",
     "tools": [
      "net.routes"
@@ -264,16 +252,8 @@ const PAGE_INDEX = {
     "tools": [
      "net.address.set",
      "net.dhcp.defaults",
-     "net.dhcp.leases",
      "net.dhcp.probe",
-     "net.dhcp.serve",
-     "net.interfaces"
-    ]
-   },
-   {
-    "t": "正在发地址",
-    "tools": [
-     "net.dhcp.stop"
+     "net.dhcp.serve"
     ]
    },
    {
@@ -536,12 +516,6 @@ const PAGE_INDEX = {
     "tools": [
      "net.snmp.lldp"
     ]
-   },
-   {
-    "t": "邻居表统计",
-    "tools": [
-     "net.snmp.lldp"
-    ]
    }
   ]
  },
@@ -781,14 +755,7 @@ const PAGE_INDEX = {
   "refs": [
    "remote"
   ],
-  "cards": [
-   {
-    "t": "先挑一台机器",
-    "tools": [
-     "remote.device.list"
-    ]
-   }
-  ]
+  "cards": []
  },
  "files": {
   "tools": [
@@ -804,14 +771,7 @@ const PAGE_INDEX = {
   "refs": [
    "remote"
   ],
-  "cards": [
-   {
-    "t": "先挑一台机器",
-    "tools": [
-     "remote.device.list"
-    ]
-   }
-  ]
+  "cards": []
  },
  "playbook": {
   "tools": [
@@ -827,12 +787,6 @@ const PAGE_INDEX = {
    "remote"
   ],
   "cards": [
-   {
-    "t": "先挑一台机器",
-    "tools": [
-     "remote.device.list"
-    ]
-   },
    {
     "t": "体检剧本",
     "tools": [

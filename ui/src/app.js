@@ -936,10 +936,60 @@ function applyPending() {
 
 /* ── 右侧上下文栏 ── */
 
+const RAIL_KEY = 'netkit.rail';
+// ★ 默认收起（用户反馈 2026-12-04：右栏一排 net.xxx 命令码像 AI 话术，页面像文字墙）。
+//   想看的人点「能力清单」展开；展开状态记在本地。
+function railExpanded() {
+  try { return localStorage.getItem(RAIL_KEY) === '1'; } catch (_) { return false; }
+}
+
+function railRow(toolName, pageId) {
+  const row = document.createElement('button');
+  row.type = 'button';
+  row.className = 'railrow' + (isMut(toolName) ? ' mut' : '');
+  // ★ 主行是**人话**（工具自己的 summary 摘句，哪台机器上都是同一句实话），
+  //   命令码与归属卡退成小字次行 —— 码是给想深入的人看的，不是给第一眼看的。
+  const tOf = toolOf(toolName) || {};
+  let sum = String(tOf.summary || '').split(/[。；;——\n]/)[0].trim();
+  if (sum.length > 34) sum = sum.slice(0, 33) + '…';
+  const c = HOST[toolName] && HOST[toolName].page === pageId ? HOST[toolName].card : '';
+  const host = cardEl(t(c));
+  row.title = (tOf.summary || toolName);
+  row.innerHTML = `<div class="rsum">${esc(sum || t(c) || toolName)}</div>` +
+    `<code>${esc(toolName)}</code>` +
+    (c ? `<div class="cls">${esc(t(c))}</div>` : '');
+  row.onclick = () => { if (host) focusCard(host, c); };
+  return row;
+}
+
+function paintRailBtn(expanded) {
+  const b = document.getElementById('railbtn');
+  if (!b) return;
+  b.textContent = t('能力清单');
+  b.classList.toggle('busy', !!expanded);
+  b.title = t('这一页用到哪几个后端能力、最近问过什么 —— 想往深里用的人看');
+}
+
 function renderRail(p) {
   const rail = document.getElementById('rail');
   if (!rail) return;
   rail.innerHTML = '';
+  const expanded = railExpanded();
+  paintRailBtn(expanded);
+  // ★ 收起 = 整栏隐藏（用户反馈：孤零零一颗钮飘在右边不好看），主区占满；入口在顶栏「能力清单」。
+  rail.classList.toggle('hidden', !expanded);
+  if (!expanded) return;
+  const x = document.createElement('button');
+  x.type = 'button';
+  x.className = 'btn sm ghost railtoggle';
+  x.style.cssText = 'width:100%;margin-bottom:6px';
+  x.textContent = t('收起');
+  x.onclick = () => {
+    try { localStorage.setItem(RAIL_KEY, '0'); } catch (_) { /* 存不上就这一趟不记 */ }
+    renderRail(p);
+  };
+  rail.appendChild(x);
+
   // 任务视图页（net-status / lan）本体不在 page-index.js 里 —— 能力索引从 alias 兜到原页。
   const rec = PIDX[p.id] || PIDX[p.alias] || { tools: [], cards: [] };
 
@@ -948,17 +998,7 @@ function renderRail(p) {
   sec1.appendChild(railHead(t('这一页问的这几件事')));
   const list = document.createElement('div');
   list.className = 'railist';
-  for (const tn of rec.tools || []) {
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'railrow' + (isMut(tn) ? ' mut' : '');
-    row.title = (toolOf(tn) || {}).summary || tn;
-    const c = HOST[tn] && HOST[tn].page === p.id ? HOST[tn].card : '';
-    row.innerHTML = `<code>${esc(tn)}</code>` + (c ? `<div class="cls">${esc(t(c))}</div>` : '');
-    const host = cardEl(t(c));
-    row.onclick = () => { if (host) focusCard(host, c); };
-    list.appendChild(row);
-  }
+  for (const tn of rec.tools || []) list.appendChild(railRow(tn, p.id));
   if (!(rec.tools || []).length) {
     const e = document.createElement('div');
     e.className = 'dim';
@@ -980,7 +1020,11 @@ function renderRail(p) {
       const row = document.createElement('div');
       row.className = 'railrow';
       row.style.cursor = 'default';
-      row.innerHTML = `<code>${esc(h.tool)}</code><div class="cls">${esc(stampOf(h.at))}${h.verdict ? ' · ' + esc(h.verdict) : ''}</div>`;
+      const tOf = toolOf(h.tool) || {};
+      let sum = String(tOf.summary || '').split(/[。；;——\n]/)[0].trim();
+      if (sum.length > 34) sum = sum.slice(0, 33) + '…';
+      row.innerHTML = `<div class="rsum">${esc(sum || h.tool)}</div><code>${esc(h.tool)}</code>` +
+        `<div class="cls">${esc(stampOf(h.at))}${h.verdict ? ' · ' + esc(h.verdict) : ''}</div>`;
       box.appendChild(row);
     }
     sec2.appendChild(box);
@@ -11752,7 +11796,7 @@ async function renderSettings(root) {
     <h2>${esc(t('关于'))}</h2>
     <table>
       <tr><td class="dim">${esc(t('产品'))}</td><td>${esc(t('昱弘网通 NetKit'))}</td></tr>
-      <tr><td class="dim">${esc(t('界面版本'))}</td><td>1.0.0</td></tr>
+      <tr><td class="dim">${esc(t('界面版本'))}</td><td>1.1.0</td></tr>
       <tr><td class="dim">${esc(t('界面语言'))}</td><td>${esc((LANGS.find((l) => l.id === I18N.lang) || LANGS[0]).name)}</td></tr>
       <tr><td class="dim">${esc(t('主题'))}</td><td>${esc(theme === 'system' ? t('跟随系统') : theme === 'dark' ? t('深色') : t('浅色'))}</td></tr>
     </table>
@@ -12000,6 +12044,13 @@ function renderPlaybooks(root) {
   // 任务中心钮：文字在这儿现填（要过词典）。
   const tk = document.getElementById('taskbtn');
   if (tk) tk.onclick = () => toggleTaskPanel();
+
+  // 能力清单钮：右侧上下文栏的开关（收起时整栏隐藏）。
+  const rb = document.getElementById('railbtn');
+  if (rb) rb.onclick = () => {
+    try { localStorage.setItem(RAIL_KEY, railExpanded() ? '0' : '1'); } catch (_) { /* 存不上就这一趟不记 */ }
+    renderRail(PAGES.find((x) => x.id === current) || PAGES[0]);
+  };
 
   // 顶栏返回钮：页面级后退（BACKS 在 goto 里记账）。
   const bb = document.getElementById('backbtn');
