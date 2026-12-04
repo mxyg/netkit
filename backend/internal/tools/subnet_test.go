@@ -12,6 +12,7 @@ import (
 	"net.yuhox.com/netkit/internal/netaddr"
 	"net.yuhox.com/netkit/internal/netif"
 	"net.yuhox.com/netkit/internal/ots"
+	"net.yuhox.com/netkit/internal/scenario"
 )
 
 // ── net.subnet.scan 的测试 ──
@@ -535,5 +536,63 @@ func Test网段扫描工具声明(t *testing.T) {
 		if !strings.Contains(string(subnetScanTool.Summary), ev) {
 			t.Errorf("说明里没交代证据种类 %s —— 调用方（AI）读结果时不知道这些码是什么意思", ev)
 		}
+	}
+}
+
+// ── shrinkToLocal：默认路径自动收窄（修 1.0 走查 P2①）──
+
+func TestShrinkToLocal大网段收进本机所在子段(t *testing.T) {
+	own := map[string]bool{"10.69.3.200": true}
+	big, _ := netip.ParsePrefix("10.69.0.0/20")
+	out, changed := shrinkToLocal([]netip.Prefix{big}, own, 1024)
+	if !changed {
+		t.Fatal("/20 应被收窄")
+	}
+	if len(out) != 1 || out[0].String() != "10.69.0.0/22" {
+		// maxHosts=1024 → hostBits=10 → /22；本机 10.69.3.200 落在 10.69.0.0/22
+		t.Fatalf("应收成 10.69.0.0/22，实得 %v", out)
+	}
+	all := hostList(out)
+	targets, _ := dropOwn(all, own)
+	if len(targets) > 1024 {
+		t.Fatalf("收窄后仍超上限：%d", len(targets))
+	}
+}
+
+func TestShrinkToLocal小网段不动(t *testing.T) {
+	own := map[string]bool{"192.168.3.200": true}
+	small, _ := netip.ParsePrefix("192.168.3.0/24")
+	out, changed := shrinkToLocal([]netip.Prefix{small}, own, 1024)
+	if changed {
+		t.Fatal("/24 不该被收窄")
+	}
+	if len(out) != 1 || out[0].String() != "192.168.3.0/24" {
+		t.Fatalf("小网段原样保留，实得 %v", out)
+	}
+}
+
+func TestShrinkToLocal本机不在网段里就原样保留(t *testing.T) {
+	own := map[string]bool{"10.69.3.200": true}
+	big, _ := netip.ParsePrefix("172.30.0.0/20")
+	out, changed := shrinkToLocal([]netip.Prefix{big}, own, 1024)
+	if changed {
+		t.Fatal("本机不在网段里没法收，应原样保留")
+	}
+	if len(out) != 1 || out[0].String() != "172.30.0.0/20" {
+		t.Fatalf("应原样保留，实得 %v", out)
+	}
+}
+
+func Test报告文件名不重复场景号(t *testing.T) {
+	s := scenario.SessionView{SceneID: "who-is-it", CreatedAt: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)}
+	// 没给 label：不再出成 who-is-it-who-is-it（修 1.0 走查 P2⑦）
+	name := reportFileName("", s)
+	if strings.Count(name, "who-is-it") != 1 {
+		t.Fatalf("没 label 时场景号只该出现一次：%q", name)
+	}
+	// label 与场景号相同：同样去重
+	name = reportFileName("who-is-it", s)
+	if strings.Count(name, "who-is-it") != 1 {
+		t.Fatalf("label=场景号时只该出现一次：%q", name)
 	}
 }

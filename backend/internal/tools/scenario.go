@@ -93,6 +93,8 @@ var scenarioStepTool = ots.Tool{
 	Class: ots.ClassRead,
 	Summary: "跑剧本会话的下一个待跑步骤，返回那一步的判定码 + 依据数字（现场数字原样印，可译的句子由界面按码渲染）。" +
 		"★ 一次只跑一步：哪一步、拿什么参数、问出什么码，各有一条清楚的账。" +
+		"★ 某一步 failed 后**引擎不叫停**：后面的步骤有的不依赖前面（如设备识别走广播、不依赖扫描），" +
+		"要不要继续由调用方定——界面的「失败即停」是界面自己的选择，AI/脚本可以决定接着问。" +
 		"步骤判定码：done = 那个工具自己的判定码；skipped = 前置不满足（原因码在 skipCode）；" +
 		"failed = 工具没答上话。步骤附带的行为提示在 hints（如 operate-target-app-during-capture）。",
 	Schema: json.RawMessage(`{
@@ -363,12 +365,15 @@ func reportDir() (string, error) {
 
 // reportFileName 报告文件名。★ 一律 UTC 时间戳 + 场景编号，跨机器排得到序；
 // label 里的路径分隔符与保留字符洗掉（同诊断包的 label 口径）。
+// label 为空或与场景号相同时不再重复拼一遍场景号（修 1.0 走查 P2⑦：
+// 之前没有 label 会出成 `…-who-is-it-who-is-it.json`）。
 func reportFileName(label string, s scenario.SessionView) string {
+	stamp := s.CreatedAt.UTC().Format("20060102-150405")
 	name := sanitizeFileName(label)
-	if name == "" {
-		name = sanitizeFileName(s.SceneID)
+	if name == "" || name == sanitizeFileName(s.SceneID) {
+		return fmt.Sprintf("%s-%s.json", stamp, s.SceneID)
 	}
-	return fmt.Sprintf("%s-%s-%s.json", s.CreatedAt.UTC().Format("20060102-150405"), s.SceneID, name)
+	return fmt.Sprintf("%s-%s-%s.json", stamp, s.SceneID, name)
 }
 
 func sanitizeFileName(s string) string {

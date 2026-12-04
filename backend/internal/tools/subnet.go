@@ -140,6 +140,7 @@ func doSubnetScan(ctx context.Context, raw json.RawMessage) (any, error) {
 	local, skipped := localV4Subnets(nics, a.Iface)
 
 	var prefixes []netip.Prefix
+	shrunk := false
 	if a.CIDR != "" {
 		pfx, perr := parseScanCIDR(a.CIDR)
 		if perr != nil {
@@ -153,6 +154,13 @@ func doSubnetScan(ctx context.Context, raw json.RawMessage) (any, error) {
 					"要么把线插好，要么把 cidr 直接填上。跳过：%s", strings.Join(skipped, "；"))
 		}
 		prefixes = local
+		// ★ 默认路径自动收窄（修 1.0 走查 P2①）：网卡网段比扫描上限还大（如 /20）时，
+		//   直接拒会把「不会命令行」的人挡在回 open 重填 cidr 的多余往返上。
+		//   收到本机地址所在、大小对齐 maxHosts 的子段，马上能扫；
+		//   收成了什么写进 values（shrunkTo）和 note —— 自动降级必须可见，不悄悄扫少。
+		var narrowed []netip.Prefix
+		narrowed, shrunk = shrinkToLocal(prefixes, ownV4Addrs(nics), maxHosts)
+		prefixes = narrowed
 	}
 
 	onLink := coveredByAny(prefixes, local)
@@ -160,14 +168,11 @@ func doSubnetScan(ctx context.Context, raw json.RawMessage) (any, error) {
 	targets, self := dropOwn(all, ownV4Addrs(nics))
 	if overflow := len(targets) > maxHosts; overflow {
 		// ★ 不许「悄悄只扫前 1024 个」：没列出来的那些会被当成「不在」，那是凭空造的结论。
-		hint := "把网段填小一点（一个 /24 一个 /24 地来）"
-		if a.CIDR == "" {
-			hint = "用 iface 指定一块网卡，或者把 cidr 填成具体网段"
-		}
+		//   （默认路径已先自动收窄到本机所在子段，走到这里多半是多块网卡叠超了上限。）
 		return nil, ots.Errf(ots.ErrInvalidArgument,
 			"要问的地址有 %d 个，超过上限 %d —— 那不叫「看看这个网段有谁」，那是扫描器：又慢又吵，"+
-				"还会把摄像头的防爆破触发，而且被限速之后结果反而更不全。%s（maxHosts 最多 %d）",
-			len(targets), maxHosts, hint, hardScanNetMax)
+				"还会把摄像头的防爆破触发，而且被限速之后结果反而更不全。把 cidr 填成更小的网段（比如 /24）再扫（上限默认 %d，可用 maxHosts 调到最多 %d）",
+			len(targets), maxHosts, defaultScanNetMax, hardScanNetMax)
 	}
 
 	values := map[string]any{
@@ -182,6 +187,11 @@ func doSubnetScan(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	if len(skipped) > 0 && a.CIDR == "" {
 		values["skippedIface"] = skipped
+	}
+	if shrunk {
+		// 自动收窄必须可见：默认路径把大网段收成了本机所在的子段（如 /20 → 本机的 /22）。
+		// note 里 prefixStrings 显示的就是收窄后的范围 —— 用户看到问的网段变小不会懵。
+		values["shrunkTo"] = prefixStrings(prefixes)
 	}
 
 	hosts := map[string]*scanHost{}
@@ -434,6 +444,61 @@ func ownV4Addrs(nics []netif.NIC) map[string]bool {
 		}
 	}
 	return out
+}
+
+// shrinkToLocal 网段比扫描上限还大时，把默认扫描范围收到「本机地址所在的子段」：
+// 子段大小对齐 maxHosts（1024 → /22），本机地址落在哪一段就收哪一段。
+// ★ 只对默认路径（没填 cidr）用；返回收窄后的清单与「是否真的收过」。
+func shrinkToLocal(prefixes []netip.Prefix, own map[string]bool, maxHosts int) ([]netip.Prefix, bool) {
+	hostBits := 0
+	for h := 32; h >= 1; h-- {
+		if (1<<uint(h))-2 <= maxHosts {
+			hostBits = h
+			break
+		}
+	}
+	if hostBits == 0 {
+		return prefixes, false
+	}
+	bits := 32 - hostBits
+
+	// 排序保证同一网段里有多个本机地址时收进哪一段是确定的。
+	addrs := make([]string, 0, len(own))
+	for a := range own {
+		addrs = append(addrs, a)
+	}
+	sort.Strings(addrs)
+
+	changed := false
+	out := make([]netip.Prefix, 0, len(prefixes))
+	seen := map[string]bool{}
+	for _, p := range prefixes {
+		if !p.Addr().Is4() || p.Bits() >= bits {
+			out = append(out, p)
+			continue
+		}
+		narrowed := netip.Prefix{}
+		found := false
+		for _, s := range addrs {
+			ip, err := netip.ParseAddr(s)
+			if err != nil || !p.Contains(ip) {
+				continue
+			}
+			narrowed = netip.PrefixFrom(ip.Unmap(), bits).Masked()
+			found = true
+			break
+		}
+		if !found {
+			out = append(out, p)
+			continue
+		}
+		if !seen[narrowed.String()] {
+			seen[narrowed.String()] = true
+			out = append(out, narrowed)
+		}
+		changed = true
+	}
+	return out, changed
 }
 
 // arpByAddr 读 ARP 表：地址 → 那一条邻居记录。

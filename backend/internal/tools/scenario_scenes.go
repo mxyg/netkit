@@ -365,8 +365,10 @@ func netBrokenAggregate(s *scenario.Snapshot) (string, map[string]any) {
 	if clkCode != "" {
 		values["clock"] = map[string]any{"code": clkCode, "facts": clkFacts}
 	}
-	if bw := stepValues(s, "bandwidth"); bw != nil {
-		values["bandwidth"] = bw
+	// ★ 修 1.0 走查 P2④：聚合结论里只带带宽那一问的判定码，不带整张接口原始表 ——
+	//    「结论先行」的意思是结论旁边不堆裸数据，原始表在时间线那一步自己有。
+	if bw := s.Verdict("bandwidth"); bw != "" {
+		values["bandwidth"] = map[string]any{"code": bw}
 	}
 
 	switch egCode {
