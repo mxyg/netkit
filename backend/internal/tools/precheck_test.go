@@ -174,6 +174,28 @@ func TestAllFakeIP判定口径(t *testing.T) {
 	}
 }
 
+func Test预检代理码与真探针对齐(t *testing.T) {
+	// 修 1.0 走查 P1① 的回归钉子：判定层必须拿探针真的会回的码说话。
+	// systemProxy（checkup.go）回的是 "set" / "none" / "unsupported"，
+	// 之前判定层比对的是自己编的 "proxy-set" —— 挂代理的提权用户被静默判成干净。
+	cases := []struct {
+		probe string
+		want  string
+	}{
+		{"set", preLimited},         // 挂了代理：证据要打折
+		{"none", preOK},             // 干净
+		{"unsupported", preLimited}, // 读不到 ≠ 没挂：绝不把不知道当干净
+	}
+	for _, c := range cases {
+		p := preProbeOK()
+		p.proxy = func(context.Context) (string, map[string]any) { return c.probe, nil }
+		v := runPrecheck(context.Background(), precheckArgs{}, time.Second, p)
+		if v.Code != c.want {
+			t.Errorf("代理探针回 %q 应判 %s，判了 %s", c.probe, c.want, v.Code)
+		}
+	}
+}
+
 func Test预检真探针不炸(t *testing.T) {
 	// 默认探针在真机器上跑一遍：不管环境什么样，都该出三态之一，不炸不挂。
 	v, err := doPrecheck(context.Background(), nil)

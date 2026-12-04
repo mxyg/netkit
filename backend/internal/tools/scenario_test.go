@@ -315,6 +315,36 @@ func TestDevices语义识别归并(t *testing.T) {
 	}
 }
 
+func TestDevices本机自己不算找到的设备(t *testing.T) {
+	// 修 1.0 走查 P1② 的回归钉子：mDNS/SSDP 会把跑工具这台机器也报进来，
+	// identify 给本机打了 isSelf 标，聚合层必须把它单列而不是混进设备表
+	// （和抓包目标清单"方向反了把本机列成外部目标"是同族问题）。
+	a := deviceAnswers()
+	a["net.subnet.scan"] = ots.Verdict{Code: "scan-done", Values: map[string]any{
+		"hosts":  []any{map[string]any{"addr": "192.168.3.83", "mac": "e4:5f:01:aa:bb:cc", "evidence": "tcp-22", "iface": "en0"}},
+		"onLink": true,
+	}}
+	a["net.device.identify"] = ots.Verdict{Code: "identify-done", Values: map[string]any{
+		"devices": []any{
+			map[string]any{"addr": "172.41.74.55", "kind": "computer", "identified": true, "isSelf": true},
+			map[string]any{"addr": "192.168.3.83", "kind": "camera", "identified": true},
+		},
+	}}
+	a["net.mac.analyze"] = ots.Verdict{Code: "vendor-unknown", Values: map[string]any{"mac": "e4:5f:01:aa:bb:cc"}}
+	inv := &scenFakeInvoker{answers: a}
+	m := scenario.NewManager(inv.invoke, sceneCatalog()...)
+	code, values, _, _ := runScene(t, m, "find-device", nil)
+	mustCode(t, code, devicesIdentified)
+	rows, _ := values["devices"].([]deviceRow)
+	if len(rows) != 1 || rows[0].Addr != "192.168.3.83" {
+		t.Fatalf("本机不应出现在设备表里，实得 %+v", rows)
+	}
+	self, _ := values["selfExcluded"].([]string)
+	if len(self) != 1 || self[0] != "172.41.74.55" {
+		t.Errorf("本机地址应单列交代，实得 %v", values["selfExcluded"])
+	}
+}
+
 func TestDevices网段没人判noHosts且跳过厂商(t *testing.T) {
 	a := deviceAnswers()
 	a["net.subnet.scan"] = ots.Verdict{Code: "no-hosts", Values: map[string]any{"hosts": []any{}}}

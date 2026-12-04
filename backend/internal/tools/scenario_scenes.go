@@ -462,13 +462,21 @@ func devicesAggregate(s *scenario.Snapshot) (string, map[string]any) {
 		vendorMAC = strAt(v, "mac")
 		vendorName = strAt(v, "vendor")
 	}
-	// ③ 自报身份按地址归并。
+	// ③ 自报身份按地址归并。★ 本机自己（isSelf）不算「找到的设备」：
+	//    mDNS/SSDP 会把跑工具这台机器也报进来（修 1.0 走查 P1②），单列不混表。
+	var selfExcluded []string
 	var rows []deviceRow
 	identified, unidentified := 0, 0
 	seen := map[string]bool{}
 	for _, raw := range sliceAt(stepValues(s, "identify"), "devices") {
 		m, _ := raw.(map[string]any)
 		if m == nil {
+			continue
+		}
+		if b, _ := m["isSelf"].(bool); b {
+			if a := strAt(m, "addr"); a != "" {
+				addUnique(&selfExcluded, a)
+			}
 			continue
 		}
 		addr := strAt(m, "addr")
@@ -526,6 +534,9 @@ func devicesAggregate(s *scenario.Snapshot) (string, map[string]any) {
 	values["identified"] = identified
 	values["unidentified"] = unidentified
 	values["vendorProbed"] = vendorMAC != ""
+	if len(selfExcluded) > 0 {
+		values["selfExcluded"] = selfExcluded // 本机自己的地址不算设备，但要说去了哪
+	}
 	if vendorMAC != "" && vendorName == "" {
 		// ★ 厂商名默认不报（IEEE 注册表的许可不允许打进安装包，见 net.mac.analyze）——
 		//   这一步问得到「能不能当身份用」，问不到厂商名。这就是诚实骨架的那一格。

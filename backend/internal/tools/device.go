@@ -324,6 +324,19 @@ func runIdentify(ctx context.Context, raw json.RawMessage, src deviceSources) (a
 	}
 
 	devs := mergeDevices(all)
+	// 本机自己的地址打上 isSelf —— 判据就是这一轮用来发问的源地址集合
+	// （都是本机网卡上的 IPv4）。判定码不受影响，只是结果里多一个标记。
+	local := map[string]bool{}
+	for _, n := range targets {
+		for _, a := range n.V4() {
+			local[a.IP.String()] = true
+		}
+	}
+	for i := range devs {
+		if local[devs[i].Addr] {
+			devs[i].IsSelf = true
+		}
+	}
 	vals := map[string]any{
 		"devices":    devs,
 		"count":      len(devs),
@@ -474,6 +487,12 @@ type identifiedDevice struct {
 
 	// Identified 它到底有没有说过自己是干嘛的。★ 这个布尔是整个判定的支点。
 	Identified bool `json:"identified"`
+
+	// IsSelf 这个地址是本机自己的。★ 修 1.0 走查发现的 P1②：mDNS/SSDP 的自报
+	// 口径会把本机自己的服务也报进来（From 是本机地址），不作标记的话
+	// 「找一台设备」会把跑工具的这台 Mac/笔记本当成「找到的设备」——
+	// 和抓包目标清单里「方向反了把本机列成外部目标」是同族问题。标出来，由上层单列。
+	IsSelf bool `json:"isSelf,omitempty"`
 }
 
 // mergeDevices 按地址归并。

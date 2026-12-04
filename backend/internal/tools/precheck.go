@@ -38,15 +38,19 @@ import (
 )
 
 const (
-	preOK              = "precheck-ok"      // 环境干净，可以动手
-	preLimited         = "precheck-limited" // 有要当心的（代理 / fake-ip / 本机解析器），能动手但证据要打折
-	preBlocked         = "precheck-blocked" // 权限不够，这一档现在起不来
-	pcGranted          = "granted"
-	pcMissing          = "missing"
-	pcUnknown          = "unknown"
-	pcProxySet         = "proxy-set"
-	pcProxyNone        = "proxy-none"
-	pcProxyUnsupported = "proxy-unsupported"
+	preOK      = "precheck-ok"      // 环境干净，可以动手
+	preLimited = "precheck-limited" // 有要当心的（代理 / fake-ip / 本机解析器），能动手但证据要打折
+	preBlocked = "precheck-blocked" // 权限不够，这一档现在起不来
+	pcGranted  = "granted"
+	pcMissing  = "missing"
+	pcUnknown  = "unknown"
+	// ★ 代理三项的码与真实探针 systemProxy（checkup.go）对齐：set / none / unsupported。
+	//   修 1.0 走查发现的 P1：原常量写的是 proxy-set / proxy-none / proxy-unsupported，
+	//   与探针回的码对不上 —— 挂代理的提权用户会被静默判成「环境干净」。
+	//   单测注入的恰好是这批常量，所以全绿 —— 判定层必须拿探针真的会回的码说话。
+	pcProxySet         = "set"
+	pcProxyNone        = "none"
+	pcProxyUnsupported = "unsupported"
 	pcDNSOK            = "dns-ok"
 	pcDNSFakeIP        = "dns-fakeip"
 	pcDNSError         = "dns-error"
@@ -181,8 +185,9 @@ func runPrecheck(ctx context.Context, a precheckArgs, timeout time.Duration, pr 
 	}
 
 	// 顶层：第一个要人动手的才叫 blocked；其余合 limited。
+	// ★ 代理「读不到」也算 limited —— 问不出来不等于没挂，绝不把不知道当干净（同 checkup 口径）。
 	priv := items[0].Code
-	limited := proxyCode == pcProxySet ||
+	limited := proxyCode == pcProxySet || proxyCode == pcProxyUnsupported ||
 		(items[2].Code == pcDNSFakeIP) ||
 		(items[2].Code == pcDNSError) ||
 		len(localDNS) > 0
@@ -254,6 +259,9 @@ func precheckNote(top string, items []precheckItem) string {
 	cautions := []string{}
 	if byItem["proxy"].Code == pcProxySet {
 		cautions = append(cautions, "系统挂着代理：目标 App 的流量可能根本没走这块网卡")
+	}
+	if byItem["proxy"].Code == pcProxyUnsupported {
+		cautions = append(cautions, "代理状态读不到：按「可能有代理」当心处理，抓包目标地址可能失真")
 	}
 	if byItem["dns"].Code == pcDNSFakeIP {
 		cautions = append(cautions, "解析被 fake-ip 接管（答案全落 198.18.0.0/15）：抓包表里的目标地址是代理编的号，DNS 证据不可信")
