@@ -46,7 +46,7 @@ func main() {
 		deskToken   = flag.String("desk-token", "", "看画面要用的令牌")
 		webAddr     = flag.String("web", "",
 			"只读网页查看器监听地址（如 0.0.0.0:18990）：现场另一台机器浏览器打开就能看当前抓包的目标清单。只读、无表单；只应在可信内网开")
-		mutations   = flag.Bool("mutations", false,
+		mutations = flag.Bool("mutations", false,
 			"启用会改系统的工具。★ 一期不要开：改系统的工具必须等「先登记后执行、能还原」机制落地")
 	)
 	flag.Parse()
