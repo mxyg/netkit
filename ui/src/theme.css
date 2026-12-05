@@ -377,6 +377,14 @@ main { overflow: auto; padding: 14px 18px 44px; min-width: 0 }
 /* ★ 收起时整栏隐藏（用户反馈：孤零零一颗钮飘在右边不好看），入口在顶栏「能力清单」。 */
 #rail.hidden { display: none }
 
+/* ── 抓包判定块（1.2）：与 verdict-card 同一族的结论块 ── */
+.capv { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px }
+.capv-item {
+  border: 1px solid var(--line); border-left: 3px solid var(--gold-dim);
+  border-radius: 8px; background: var(--panel); padding: 8px 12px; font-size: 13px;
+}
+.capv-item b { font-size: 13px }
+
 /* ── 搜索弹层（命令面板）── */
 .find-ov { position: fixed; inset: 0; background: rgba(6, 12, 22, .55);
            display: flex; align-items: flex-start; justify-content: center; z-index: 60; padding-top: 12vh }

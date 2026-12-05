@@ -847,7 +847,14 @@ var captureFlowsTool = ots.Tool{
 		"★ 还会给整张表那一层的口径（Table.Report）：包数账对不上、流表撞到上限、" +
 		"多少包被截过、多少包没带时刻。这些不是某一条流的问题，是这份来源的问题，" +
 		"混进某条流的判定里就会把人支去查一台没病的机器。\n" +
-		"只给前 N 条时会明写还有多少条没列出来。",
+		"只给前 N 条时会明写还有多少条没列出来。\n" +
+		"★ 判定先行（1.2）：values.verdicts 先给整张表「值得看一眼的情形」，判定码：\n" +
+		"capture-plain-form = 明文 HTTP 有表单提交/凭据特征（证据：目标域名数；下一步：那些目标是不是该走 HTTPS）；\n" +
+		"capture-tls-fail = TLS 流喊出域名之后被 RST（证据：流数；下一步：是不是被墙/被准入策略挡）；\n" +
+		"capture-dns-anomaly = 同域名多个不同答案，或答案落在 fake-ip 段 198.18.0.0/15（证据：域名清单；下一步：查本机解析器）；\n" +
+		"capture-uncommon-ports = 端点落在常见端口集之外（证据：端点清单；注意：不等于有问题，值得看一眼）；\n" +
+		"capture-inbound = 对端主动连进来的会话（SYN 只见 B→A；证据：端点对；下一步：确认是不是本该有的服务）；\n" +
+		"capture-clean = 样本内没判出要当心的情形（是「样本内的实话」，不是「链路绝对干净」）。",
 	Schema: json.RawMessage(`{
 	  "type": "object",
 	  "additionalProperties": false,
@@ -925,6 +932,11 @@ func captureTableVerdict(led *captureLedger, want int, app, host string) ots.Ver
 	}
 	v["flows"] = out
 	v["flowCount"] = len(kept)
+	// ★ 判定先行（1.2）：整张表先给「值得看一眼的情形」——码 + 证据数字 + 端点，
+	//   原始流表跟在后面。判定每次快照重算，同一份状态同一组码。
+	if vd := captureVerdicts(kept); vd != nil {
+		v["verdicts"] = vd
+	}
 	note := fmt.Sprintf("%d 包，归出 %d 条流。", packets, len(kept))
 	if l.Decoded != packets {
 		// ★ 我们数到的包与表拆到的包对不上，这一句必须自己说出来。
@@ -1418,4 +1430,73 @@ func lessFlow(a, b *flow.Flow) bool {
 		return a.Packets > b.Packets
 	}
 	return a.Key < b.Key
+}
+
+// ── net.capture.timeline 时间线（1.2 §P0②）──
+//
+// ★ 「什么时候开始卡 / 什么时候抖了一下」要有得看：每 2 秒一格的包数与线上字节。
+//
+//	桶在 flow.Table.Add 里记（见到的每一个包都进桶），不是事后从流表推 ——
+//	流的 First/Last 把中间的形状全抹平了，推出来的趋势是编造。
+//	方向在这一层不猜：上/下行分开的账看 net.capture.flows 的单流两向。
+var captureTimelineTool = ots.Tool{
+	Name:  "net.capture.timeline",
+	Class: ots.ClassRead,
+	Summary: "把当前这一路抓包（或刚导入的文件）按 2 秒分桶回时间线：每桶的包数与线上字节，" +
+		"按时间升序，最多 300 桶（10 分钟），超出的从最旧那边丢。\n" +
+		"★ 判定码：capture-timeline = 出了时间线（桶数在 values.bucketCount）；" +
+		"capture-no-session = 手上没有一份能看的账；capture-timeline-no-stamp = " +
+		"这份来源里有包没带时刻，时间线只覆盖带了时刻的那部分（口径必须自己说，不拿凑来的时刻冒充）。\n" +
+		"★ 方向不在这层分：上/下行分开的账看 net.capture.flows 的单流两向。",
+	Schema: json.RawMessage(`{
+	  "type": "object",
+	  "additionalProperties": false,
+	  "properties": {
+	    "last": {"type": "integer", "minimum": 4, "maximum": 600,
+	      "description": "只回最后 N 秒（0/缺省 = 全部，最多 300 桶）。"}
+	  }
+	}`),
+	Invoke: captureTimeline,
+}
+
+func captureTimeline(ctx context.Context, raw json.RawMessage) (any, error) {
+	var a struct {
+		Last int `json:"last"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(nonEmpty(raw), &a); err != nil {
+			return nil, ots.Errf(ots.ErrInvalidArgument, "参数不是合法 JSON：%s", err)
+		}
+	}
+	led := currentLedger()
+	if led == nil {
+		return ots.Verdict{Code: capNothing, Values: map[string]any{},
+			Note: "手上没有一份能看的账：先 net.capture.start 抓一路，或者 net.capture.open 打开一个文件"}, nil
+	}
+	if a.Last != 0 && (a.Last < 4 || a.Last > 600) {
+		return nil, ots.Errf(ots.ErrInvalidArgument, "last 只能在 4–600 秒之间（0 = 全部）")
+	}
+	buckets := led.table.Timeline(a.Last)
+	if len(buckets) == 0 {
+		return ots.Verdict{Code: capNoPackets, Values: map[string]any{"origin": led.origin},
+			Note: "时间线上一个桶都没有：这份账里没有带时刻的包，或还没收到包。"}, nil
+	}
+	totalPackets, totalBytes := 0, 0
+	for i := range buckets {
+		totalPackets += buckets[i].Packets
+		totalBytes += buckets[i].Bytes
+	}
+	note := fmt.Sprintf("%d 桶（每桶 %d 秒），共 %d 包 / %d 字节。桶里是「线上体积」：剪过的包按剪后的算 —— "+
+		"要看每条流两个方向各自的账，去 net.capture.flows。", len(buckets), flow.BucketSec, totalPackets, totalBytes)
+	if led.table.TimelineNoStamp() {
+		note += "\n★ 这份来源里有没带时刻的包，它们进不了时间线 —— 时间线只覆盖带了时刻的那部分。"
+	}
+	return ots.Verdict{Code: "capture-timeline", Values: map[string]any{
+		"bucketSec":    flow.BucketSec,
+		"bucketCount":  len(buckets),
+		"buckets":      buckets,
+		"totalPackets": totalPackets,
+		"totalBytes":   totalBytes,
+		"origin":       led.origin,
+	}, Note: note}, nil
 }

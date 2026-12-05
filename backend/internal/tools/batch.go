@@ -319,6 +319,13 @@ var taskStatusTool = ots.Tool{
 				okCount++
 			}
 		}
+		// ★ 批量对比（1.2 §P1⑤）：跑完的任务按输出归组 —— 一致的折叠成一组，
+		//   有差异的逐台列出。「20 台谁改漏了」不用再一台一台翻。
+		//   只对跑成功的机器比：连不上/执行失败的另算，混在一起比输出没有意义。
+		var diff any
+		if t.Status == "done" {
+			diff = batchDiff(t.Results)
+		}
 		return map[string]any{
 			"task": t.ID, "command": t.Command,
 			"devices": t.Devices, "total": len(t.Devices),
@@ -326,6 +333,82 @@ var taskStatusTool = ots.Tool{
 			"status": t.Status, "done": t.Status == "done",
 			"started": t.Started.Format(time.RFC3339),
 			"results": t.Results,
+			"diff":    diff,
 		}, nil
 	},
+}
+
+// ── 批量输出对比（1.2 §P1⑤）──
+//
+// ★ 判定只给码：task-diff-clean = 全部一致（一台一样就列出来）；task-diff-mixed = 有差异。
+//   对比的是 stdout 原文（整行级）：行级 diff 不做智能合并 —— 现场要的是「谁不一样」，
+//   不是「差几个字符」。机器间的差异行由界面并排展示。
+
+// batchDiffGroup 一组输出一致的机器（或一台有差异的机器单独一组）。
+type batchDiffGroup struct {
+	Devices  []string `json:"devices"`         // 这组里的机器（一致组 ≥1 台）
+	Lines    []string `json:"lines,omitempty"` // 组内输出（按行；空输出的组没有这一格）
+	ExitCode int      `json:"exitCode,omitempty"`
+	Err      string   `json:"err,omitempty"` // 只有两台输出一样但退出码不同才可能有
+}
+
+// batchDiff 把跑成功的机器按 stdout 归组。分组的尺 = 输出原文逐字节一致。
+// ★ 退出码不同也算差异 —— 输出一样但退出码不一样，多半是命令在有的机器上没跑到底。
+func batchDiff(rs []batchResult) map[string]any {
+	type key struct {
+		out  string
+		code int
+	}
+	groups := map[key]*batchDiffGroup{}
+	var order []key
+	for _, r := range rs {
+		if !r.OK || r.Code != "exec-ok" && r.Code != "exec-nonzero" {
+			continue // 连不上/执行失败的机器不进对比：它们的「输出」是错误，不是结果
+		}
+		k := key{out: r.Stdout, code: r.ExitCode}
+		g, ok := groups[k]
+		if !ok {
+			g = &batchDiffGroup{ExitCode: r.ExitCode}
+			groups[k] = g
+			order = append(order, k)
+		}
+		g.Devices = append(g.Devices, r.Device)
+	}
+	if len(groups) == 0 {
+		return map[string]any{"code": "task-diff-empty",
+			"note": "没有跑成功的机器可对比 —— 先看 results 里失败的那几台"}
+	}
+	out := make([]batchDiffGroup, 0, len(order))
+	for _, k := range order {
+		g := groups[k]
+		g.Lines = nonEmptyLines(k.out)
+		out = append(out, *g)
+	}
+	code := "task-diff-clean"
+	if len(order) > 1 {
+		code = "task-diff-mixed"
+	}
+	return map[string]any{
+		"code":    code,
+		"groups":  out,
+		"nGroups": len(order),
+		"note":    diffNote(len(order)),
+	}
+}
+
+func diffNote(n int) string {
+	if n <= 1 {
+		return "跑成功的机器输出全部一致（含退出码）。"
+	}
+	return "有差异：下面每组是「输出完全一致」的机器归并；逐台核对差异组。"
+}
+
+func nonEmptyLines(s string) []string {
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
+		if strings.TrimSpace(l) != "" {
+			out = append(out, strings.TrimRight(l, "\r"))
+		}
+	}
+	return out
 }

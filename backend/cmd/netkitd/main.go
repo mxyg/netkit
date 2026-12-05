@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -43,6 +44,8 @@ func main() {
 		journalPath = flag.String("journal", "", "改动账本路径。默认放用户配置目录")
 		deskAddr    = flag.String("desk", "", "只共享本机屏幕，值是监听地址，例如 0.0.0.0:8790。给另一台网通看画面用")
 		deskToken   = flag.String("desk-token", "", "看画面要用的令牌")
+		webAddr     = flag.String("web", "",
+			"只读网页查看器监听地址（如 0.0.0.0:18990）：现场另一台机器浏览器打开就能看当前抓包的目标清单。只读、无表单；只应在可信内网开")
 		mutations   = flag.Bool("mutations", false,
 			"启用会改系统的工具。★ 一期不要开：改系统的工具必须等「先登记后执行、能还原」机制落地")
 	)
@@ -116,6 +119,15 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	}
+
+	if *webAddr != "" {
+		go func() {
+			slog.Info("只读网页查看器已启动（无鉴权、只读；只应在可信内网开）", "addr", *webAddr)
+			if err := http.ListenAndServe(*webAddr, tools.WebViewerHandler()); err != nil {
+				fmt.Fprintln(os.Stderr, "只读查看器停了：", err)
+			}
+		}()
 	}
 
 	srv, err := api.New(reg, api.Config{Addr: *addr, Token: *token})

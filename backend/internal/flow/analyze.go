@@ -40,7 +40,76 @@ type Table struct {
 	truncated int
 	truncAt   map[int]int // 带回来的长度 → 包数（这一种键一个文件里就几号）
 	truncWire int         // 线上最长的那一种：差多少要说出来，才知道 snaplen 该调到哪
+
+	// ★ 时间桶（1.2 抓包时间线）：每 2 秒一格的包数与字节 ——「什么时候开始卡」要有得看。
+	//   在 Add（见到的每一个包）里记，而不是事后从流表推：流的 First/Last 是两个时刻，
+	//   中间的形状全被抹平了，推出来的是编造。方向在这里不猜 —— 上/下行分开的账看单条流。
+	buckets    map[int64]*Bucket
+	bucketSec  int64
+	noStampTap bool // 真的因为「没时刻」漏记过包（给时间线那一格的口径）
 }
+
+// Bucket 一格时间账：2 秒内的包数与线上字节（WireLen 才是线上真实体积，剪过的按剪后算，口径写进工具说明）。
+type Bucket struct {
+	Start   int64 `json:"start"` // Unix 秒，桶对齐到 2 秒边界
+	Packets int   `json:"packets"`
+	Bytes   int   `json:"bytes"` // 线上长度（OrigLen；剪过的按 len(Data)）
+}
+
+// BucketSec 时间桶的宽度（秒）。工具层的时间线说明也用这一个数 —— 两处必须同一把尺。
+const BucketSec int64 = 2
+
+func (t *Table) tapBucket(p capture.Packet) {
+	if !p.HasTimestamp {
+		t.noStampTap = true
+		return
+	}
+	sec := p.Timestamp.Unix()
+	start := sec - sec%BucketSec
+	if t.buckets == nil {
+		t.buckets = map[int64]*Bucket{}
+	}
+	b, ok := t.buckets[start]
+	if !ok {
+		b = &Bucket{Start: start}
+		t.buckets[start] = b
+	}
+	b.Packets++
+	b.Bytes += p.OrigLen
+	if p.OrigLen == 0 {
+		b.Bytes += len(p.Data)
+	}
+}
+
+// Timeline 回时间桶：按时间升序；last 秒内只回最后那一段（0/缺省 = 全部）。
+// 上限 300 桶（10 分钟），超出的从最旧那边丢 —— 界面画的是趋势，不是账本。
+func (t *Table) Timeline(lastSec int) []Bucket {
+	if len(t.buckets) == 0 {
+		return nil
+	}
+	starts := make([]int64, 0, len(t.buckets))
+	for s := range t.buckets {
+		starts = append(starts, s)
+	}
+	sort.Slice(starts, func(i, j int) bool { return starts[i] < starts[j] })
+	if lastSec > 0 {
+		cut := starts[len(starts)-1] - int64(lastSec)
+		for len(starts) > 0 && starts[0] < cut {
+			starts = starts[1:]
+		}
+	}
+	if len(starts) > 300 {
+		starts = starts[len(starts)-300:]
+	}
+	out := make([]Bucket, 0, len(starts))
+	for _, s := range starts {
+		out = append(out, *t.buckets[s])
+	}
+	return out
+}
+
+// TimelineNoStamp 这份来源里有多少包因为没带时刻而进不了时间线（口径必须自己说）。
+func (t *Table) TimelineNoStamp() bool { return t.noStampTap }
 
 func NewTable(opt Options) *Table {
 	return &Table{a: NewAggregator(opt), byReason: map[string]int{}, truncAt: map[int]int{}}
@@ -64,6 +133,7 @@ func (t *Table) SetInterfaces(inf []capture.Interface) {
 // 后面的包照进 —— 一份文件坏一段就整份不读，等于让现场重抓一遍。
 func (t *Table) Add(p capture.Packet) error {
 	t.total++
+	t.tapBucket(p)
 	if len(p.Data) == 0 {
 		t.note("正文为空（0 字节）")
 		return nil

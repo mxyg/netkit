@@ -107,6 +107,12 @@ func captureTargetsView(ctx context.Context, raw json.RawMessage) (any, error) {
 			want, len(rows)-want)
 	}
 	v["targets"] = shown
+	// ★ 判定先行（1.2）：目标清单页同样先给「值得看一眼的情形」（与流表同一套判定码）——
+	//   「它连的是谁」的剧本报告经由这一步自动带上抓包层结论。
+	//   判定吃**全部流**而不是筛过的目标聚合：host/namedOnly 筛掉的部分不改变判定的事实基础。
+	if vd := captureVerdicts(all); vd != nil {
+		v["verdicts"] = vd
+	}
 
 	note += "。\n★ 抓包看不到 HTTPS 里的接口路径、参数与返回内容：这里给的是**域名与 IP:端口**，不是接口地址。" +
 		"要拿接口路径得看小程序包、开发者工具的网络面板或服务端日志。\n" +

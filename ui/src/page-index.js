@@ -97,6 +97,7 @@ const PAGE_INDEX = {
    "net.capture.status",
    "net.capture.stop",
    "net.capture.targets",
+   "net.capture.timeline",
    "net.interfaces",
    "remote.device.list"
   ],
@@ -112,6 +113,12 @@ const PAGE_INDEX = {
      "net.capture.status",
      "net.capture.stop",
      "net.interfaces"
+    ]
+   },
+   {
+    "t": "抓包时间线",
+    "tools": [
+     "net.capture.timeline"
     ]
    },
    {
@@ -841,12 +848,20 @@ const PAGE_INDEX = {
   "tools": [
    "remote.device.list",
    "remote.task.run",
-   "remote.task.status"
+   "remote.task.status",
+   "remote.win.process.kill"
   ],
   "refs": [
    "remote"
   ],
-  "cards": []
+  "cards": [
+   {
+    "t": "Windows 管理",
+    "tools": [
+     "remote.win.process.kill"
+    ]
+   }
+  ]
  },
  "bridge": {
   "tools": [],

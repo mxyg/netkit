@@ -31,6 +31,7 @@ func RegisterRemote(r *ots.Registry) {
 		winsshStartTool, winsshStatusTool, winsshStopTool,
 		deskOpenTool, deskFrameTool, deskInputTool, deskDropTool, deskCloseTool,
 		deskOptionsTool, deskClipboardTool, deskClipboardSetTool,
+		winProcessesTool, winServicesTool, winEventLogTool, winProcessKillTool,
 		shellOpenTool, shellReadTool, shellWriteTool, shellCloseTool,
 		fileListTool, fileMkdirTool, fileRemoveTool, fileRenameTool,
 		deviceGroupTool, taskRunTool, taskStatusTool,

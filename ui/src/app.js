@@ -443,6 +443,8 @@ function stopAllTimers() {
   //   症状不是报错，是**换到别的页还在每 3 秒往已经拆掉的节点里写**。
   clearInterval(fsTimer); fsTimer = null;
   clearInterval(portalTimer); portalTimer = null;
+  // 时间线轮询也要随页走：不在这里停，切到别的页每 5 秒还在拉时间线。
+  if (capTLTimer) { clearInterval(capTLTimer); capTLTimer = null; }
 }
 
 async function show() {
@@ -9698,7 +9700,8 @@ function captureTargetsCard() {
       cls: emptyLedger ? 'warn' : 'ok',
       line: emptyLedger ? t('还没抓过包。先跑一次「它连的是谁」，抓完这里自动列出它连的目标。') : uiNote(r.verdict, r.note),
       values: v, raw: r.raw || v, failWhy: '', failWhat: '',
-      extra: (v.targets || []).length ? tbl : null,
+      // ★ 判定先行（1.2）：目标清单的结论块也带整表判定（与流表同一套码）
+      extra: (capVerdictsHTML(v.verdicts) + ((v.targets || []).length ? tbl : '')) || null,
     });
   };
   rerun = run;
@@ -9711,6 +9714,8 @@ async function renderCapture(root) {
   // ★ 这页原本五张已顶满规矩，加这张同 renderStream 的那笔账（提交说明里写了）。
   root.appendChild(captureTargetsCard());
   root.appendChild(captureCard());
+  // ★ 时间线（1.2 §P0②）：紧跟在「开抓包」前面 —— 「什么时候开始卡」先看这里再看表。
+  root.appendChild(captureTimelineCard());
   root.appendChild(captureFlowsCard());
   root.appendChild(captureFlowCard());
   root.appendChild(captureOpenCard());
@@ -10041,7 +10046,12 @@ function captureFlowsCard() {
     const v = r.values || {};
     const { html, pill } = capTableOut(r.verdict, v, r.note);
     top.innerHTML = pill;
-    out.innerHTML = html + t('<details style=\"margin-top:10px\"><summary class=\"dim\">原始结果</summary>\n      <pre class=\"dim\">{0}</pre></details>', [esc(JSON.stringify(v, null, 2))]);
+    // ★ 判定先行（1.2）：整张表的结论块放最上面；端点/域名点一下进筛选框 ——「只看这台」一键化
+    const vdHTML = capVerdictsHTML(v.verdicts, (x) => { card.querySelector('#cf-host').value = x; read(); });
+    out.innerHTML = vdHTML + html + t('<details style=\"margin-top:10px\"><summary class=\"dim\">原始结果</summary>\n      <pre class=\"dim\">{0}</pre></details>', [esc(JSON.stringify(v, null, 2))]);
+    out.querySelectorAll('button[data-vt]').forEach((b) => {
+      b.onclick = () => { card.querySelector('#cf-host').value = b.dataset.vt; read(); };
+    });
     bindCapKeys(out);
   };
   const go = card.querySelector('#cap-flows-go');
@@ -10906,11 +10916,88 @@ const SCEN_HINT_SAY = {
 };
 
 /* ── 依据数字：values 里的现场数字原样印，不在界面里算第二本账 ── */
+/* ── 抓包判定码 → 人话（1.2）：后端只给码 + 证据，句子在这 —— 与剧本建议同一套写法 ── */
+const CAPV_SAY = {
+  'capture-plain-form': t('明文 HTTP 里有表单/凭据特征'),
+  'capture-tls-fail': t('TLS 流喊出域名之后被 RST'),
+  'capture-dns-anomaly': t('DNS 应答异常（同域名多答案或落在 fake-ip 段）'),
+  'capture-uncommon-ports': t('连了常见端口集之外的端点（值得看一眼，不等于有问题）'),
+  'capture-inbound': t('有对端主动连进来的会话'),
+  'capture-clean': t('样本内没判出要当心的情形'),
+};
+
+/**
+ * 抓包判定块：values.verdicts（net.capture.flows / targets 都带）渲染成结论块。
+ * onPick 给了就把端点/域名渲染成按钮，点一下塞进筛选框 —— 「只看这台」一键化。
+ */
+function capVerdictsHTML(vds, onPick) {
+  if (!Array.isArray(vds) || !vds.length) return '';
+  const items = vds.map((d) => {
+    const say = CAPV_SAY[d.code] || d.code;
+    const tg = (d.targets || []).map((x) =>
+      onPick
+        ? `<button class="btn sm ghost" data-vt="${esc(x)}" type="button">${esc(x)}</button>`
+        : `<code>${esc(x)}</code>`).join(' ');
+    return `<div class="capv-item"><b>${esc(say)}</b>${d.detail ? `<span class="dim">　${esc(d.detail)}</span>` : ''}` +
+      (tg ? `<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px">${tg}</div>` : '') + `</div>`;
+  }).join('');
+  return `<div class="capv">${items}</div>`;
+}
+
+/* ── 抓包时间线卡（1.2 §P0②）：2 秒一桶的速率图，「什么时候开始卡」有得看 ── */
+
+let capTLTimer = null;
+
+function captureTimelineCard() {
+  const card = $(t(`<div class="card">
+    <h2>抓包时间线 <span id="ctl-top" class="dim"></span></h2>
+    <p class="hint">每 2 秒一桶的包数与线上字节——「什么时候开始卡、什么时候抖了一下」有得看。
+      桶在抓包时逐包记，不是从流表推出来的；方向不在这层分（上/下行看流表的单流两向）。
+      导入的文件也按文件里的时刻分桶。最多回 300 桶（10 分钟）。</p>
+    <div style="display:flex;gap:10px;align-items:center">
+      <button class="btn" id="ctl-go" type="button">刷新时间线</button>
+      <span class="dim" id="ctl-note"></span>
+    </div>
+    <div id="ctl-out" style="margin-top:12px"></div>
+  </div>`));
+  const out = card.querySelector('#ctl-out');
+  const note = card.querySelector('#ctl-note');
+  const draw = async () => {
+    const r = await call('net.capture.timeline', {});
+    if (!r.ok) { out.innerHTML = t('<div class="empty">时间线出不来：{0}</div>', [esc(r.message || r.error)]); return; }
+    const v = r.values || {};
+    const bl = v.buckets || [];
+    if (!bl.length) {
+      out.innerHTML = t('<div class="empty">{0}</div>', [t('还没有带时刻的包：先抓一会儿，或确认文件里有时间戳。')]);
+      return;
+    }
+    const W = 600, H = 120, N = bl.length;
+    const max = Math.max(...bl.map((b) => b.bytes), 1);
+    const bw = W / N;
+    const fmtT = (s) => new Date(s * 1000).toLocaleTimeString([], { hour12: false });
+    const bars = bl.map((b, i) => {
+      const h = Math.max(1, Math.round((b.bytes / max) * (H - 24)));
+      const tip = t('{0}：{1} 包 / {2} 字节', [fmtT(b.start), String(b.packets), String(b.bytes)]);
+      return `<rect x="${(i * bw).toFixed(1)}" y="${(H - h).toFixed(1)}" width="${Math.max(1, bw - 1).toFixed(1)}" height="${h}" fill="var(--blue)"><title>${esc(tip)}</title></rect>`;
+    }).join('');
+    note.textContent = t('{0} 桶 · 峰值 {1} 字节/2 秒', [esc(N), esc(String(max))]);
+    out.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img">${bars}</svg>` +
+      t('<div class="dim" style="font-size:12px">横轴时间（{0} 起），纵轴每 2 秒线上字节；悬停看数值。</div>', [esc(fmtT(bl[0].start))]);
+  };
+  card.querySelector('#ctl-go').onclick = draw;
+  draw();
+  if (capTLTimer) clearInterval(capTLTimer);
+  capTLTimer = setInterval(draw, 5000);
+  return card;
+}
+
 const VC_HIDE = new Set(['items', 'targets', 'devices', 'answers', 'dnsQuestions', 'interfaces',
   'hosts', 'hints', 'params', 'steps', 'result', 'args', 'scenes', 'evidence', 'subnets',
   'skippedSelf', 'skippedIface', 'serverNames', 'progress', 'tracks', 'profiles', 'rtp',
   'index', 'elapsedMs', 'startedAt', 'finishedAt', 'status', 'id', 'tool', 'skipCode',
-  'verdict', 'error', 'session', 'scene', 'sceneName', 'createdAt', 'abortedAt', 'domain', 'goos']);
+  'verdict', 'error', 'session', 'scene', 'sceneName', 'createdAt', 'abortedAt', 'domain', 'goos',
+  'verdicts', 'captureVerdicts', 'buckets', 'bucketSec', 'bucketCount', 'totalPackets', 'totalBytes',
+  'groups', 'nGroups', 'processes', 'services', 'events']);
 function vcFacts(values) {
   const out = [];
   for (const [k, x] of Object.entries(values || {})) {
@@ -11569,6 +11656,9 @@ function scenSummary(meta, area) {
       + col(t('断在哪'), esc(broke.join(' · ')))
       + col(t('建议'), esc(hints.join('；')));
     cb.appendChild(cols);
+    // ★ 抓包层结论进结论卡（1.2 §P0④）：who-is-it 的聚合把 targets 的判定上提了 —— 在这里摊出来
+    const cvd = capVerdictsHTML(vals.captureVerdicts);
+    if (cvd) cb.appendChild($(t('<div style="margin-top:10px">{0}</div>', [cvd])));
     const acts = document.createElement('div');
     acts.style.cssText = 'display:flex;gap:10px;margin-top:14px;flex-wrap:wrap';
     const exp = document.createElement('button');
@@ -11796,7 +11886,7 @@ async function renderSettings(root) {
     <h2>${esc(t('关于'))}</h2>
     <table>
       <tr><td class="dim">${esc(t('产品'))}</td><td>${esc(t('昱弘网通 NetKit'))}</td></tr>
-      <tr><td class="dim">${esc(t('界面版本'))}</td><td>1.1.0</td></tr>
+      <tr><td class="dim">${esc(t('界面版本'))}</td><td>1.2.0</td></tr>
       <tr><td class="dim">${esc(t('界面语言'))}</td><td>${esc((LANGS.find((l) => l.id === I18N.lang) || LANGS[0]).name)}</td></tr>
       <tr><td class="dim">${esc(t('主题'))}</td><td>${esc(theme === 'system' ? t('跟随系统') : theme === 'dark' ? t('深色') : t('浅色'))}</td></tr>
     </table>
@@ -11965,10 +12055,21 @@ function renderBatch(root) {
           <td><span class="pill ${x.ok ? 'ok' : 'bad'}">${esc(x.ok ? t('完成') : t('失败'))}</span>${x.exitCode ? ` <span class="dim">exit=${esc(x.exitCode)}</span>` : ''}</td>
           <td class="dim">${esc((x.stdout || x.err || x.stderr || '').slice(0, 200).replace(/\n/g, ' ↵ '))}</td>
         </tr>`).join('');
-        prog.innerHTML = t('<div class="row" style="align-items:center;gap:10px"><b>{0}</b> <span class="dim">{1}：{2}/{3} 台有结果，其中 {4} 台成功</span>{5}</div>\n      <table><tr><th>{6}</th><th>{7}</th><th>{8}</th></tr>\n      {9}</table>',
+        // ★ 批量对比（1.2 §P1⑤）：跑完按输出归组 —— 一致的折叠成一组，差异的逐台列出
+        let diffHTML = '';
+        if (v.diff && Array.isArray(v.diff.groups)) {
+          const gs = v.diff.groups.map((g) => `<tr>
+            <td>${esc((g.devices || []).join('、'))}</td>
+            <td class="dim" style="max-width:380px;word-break:break-all">${esc((g.lines || []).join(' ↵ ').slice(0, 400))}</td>
+            <td class="dim">${esc(g.exitCode ?? 0)}</td>
+          </tr>`).join('');
+          diffHTML = t('<h2 style="font-size:14px;margin:14px 0 8px">{0}</h2>\n      <table><tr><th>{1}</th><th>{2}</th><th>{3}</th></tr>\n      {4}</table>',
+            [v.diff.code === 'task-diff-clean' ? t('输出全部一致') : t('有差异——逐组核对'), t('机器'), t('输出（按组归并）'), t('退出码'), gs]);
+        }
+        prog.innerHTML = t('<div class="row" style="align-items:center;gap:10px"><b>{0}</b> <span class="dim">{1}：{2}/{3} 台有结果，其中 {4} 台成功</span>{5}</div>\n      <table><tr><th>{6}</th><th>{7}</th><th>{8}</th></tr>\n      {9}</table>{10}',
           [esc(v.command), v.done ? t('跑完了') : t('还在跑…'), esc(v.finished), esc(v.total), esc(v.ok),
            v.done ? '' : ` <span class="pill">${esc(t('每两秒刷新一次'))}</span>`,
-           t('设备'), t('结果'), t('输出（截前 200 字）'), rows]);
+           t('设备'), t('结果'), t('输出（截前 200 字）'), rows, diffHTML]);
         if (v.done) clearInterval(timer);
       };
       await draw();
@@ -11976,6 +12077,64 @@ function renderBatch(root) {
     };
   })();
   root.appendChild(card);
+  // ★ Windows 管理 viewer（1.2 §P1⑦）：进程/服务/日志只读；结束进程是改系统，走批准闸门
+  root.appendChild(winViewerCard());
+}
+
+function winViewerCard() {
+  const card = $(t(`<div class="card">
+    <h2>Windows 管理 <span id="wv-top"></span></h2>
+    <p class="hint">对一台 Windows（已装 SSH）的常规动作：看进程（按内存排）、看运行中的服务、
+      看系统日志里的 Error/Warning。读不出来会如实说，不会编一份列表给你。
+      ★ 结束进程是<strong>改系统</strong>：填 PID 点「结束」，批准框里写明 PID，你在界面上点了才执行。</p>
+    <div class="row">
+      <div style="flex:1 1 200px"><label>哪台设备（登记名）</label><input id="wv-device"></div>
+      <div style="flex:0 0 110px"><label>日志取几条</label><input id="wv-newest" placeholder="默认 50"></div>
+      <div style="flex:0 0 auto;min-width:0"><label>&nbsp;</label><button class="btn" id="wv-go" type="button">读这一台</button></div>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <div style="flex:0 0 110px"><label>结束进程 PID</label><input id="wv-pid"></div>
+      <div style="flex:0 0 auto;min-width:0"><label>&nbsp;</label><button class="btn danger" id="wv-kill" type="button">结束这个进程</button></div>
+    </div>
+    <div id="wv-out" style="margin-top:14px"></div>
+  </div>`));
+  const out = card.querySelector('#wv-out');
+  const device = () => card.querySelector('#wv-device').value.trim();
+  const read = async (which) => {
+    const dev = device();
+    if (!dev) { out.innerHTML = `<div class="empty">${esc(t('先填设备名'))}</div>`; return; }
+    const args = { device: dev };
+    if (which === 'eventlog') {
+      const n = Number(card.querySelector('#wv-newest').value);
+      if (n) args.newest = n;
+    }
+    out.innerHTML = t('<div class="empty">{0}</div>', [t('读取中…')]);
+    const r = await call(`remote.win.${which}`, args);
+    if (!r.ok) { out.innerHTML = t('<div class="empty">读不出来：{0}</div>', [esc(r.message || r.error)]); return; }
+    const v = r.values || {};
+    const keys = which === 'processes' ? ['name', 'id', 'mb']
+      : which === 'services' ? ['name', 'displayName', 'status'] : ['time', 'source', 'msg'];
+    const head = which === 'processes' ? [t('进程'), 'PID', 'MB']
+      : which === 'services' ? [t('服务名'), t('显示名'), t('状态')] : [t('时间'), t('来源'), t('正文（截 200 字）')];
+    const list = which === 'processes' ? (v.processes || []) : which === 'services' ? (v.services || []) : (v.events || []);
+    const rows = list.map((x) => `<tr>${keys.map((k) => `<td class="${k === 'msg' ? 'dim' : ''}" style="${k === 'msg' ? 'max-width:380px;word-break:break-all' : ''}">${esc(String(x[k] ?? ''))}</td>`).join('')}</tr>`).join('');
+    card.querySelector('#wv-top').innerHTML = `<span class="pill ok">${esc(String(v.count ?? list.length))}</span>`;
+    out.innerHTML = t('<table><tr><th>{0}</th><th>{1}</th><th>{2}</th></tr>{3}</table>',
+      [head[0], head[1], head[2], rows]);
+  };
+  card.querySelector('#wv-go').onclick = () => {
+    // 三个都读一遍：现场这一眼本来就要全看
+    Promise.all([read('processes'), read('services'), read('eventlog')]).catch(() => {});
+  };
+  card.querySelector('#wv-kill').onclick = async () => {
+    const dev = device();
+    const pid = Number(card.querySelector('#wv-pid').value);
+    if (!dev || !pid) { out.innerHTML = `<div class="empty">${esc(t('设备名和 PID 都要填'))}</div>`; return; }
+    const r = await call('remote.win.process.kill', { device: dev, pid });
+    if (!r.ok) { out.innerHTML = t('<div class="empty">没杀掉：{0}</div>', [esc(r.message || r.error)]); return; }
+    out.innerHTML = t('<p class="hint">{0}</p>', [r.note || '']);
+  };
+  return card;
 }
 function renderBridge(root) {
   skelPage(root, {
