@@ -1941,6 +1941,7 @@ I18N.dicts.en = {
     "局域网里有什么": "What’s on the LAN",
     "屏幕": "Screen",
     "展开": "Expand",
+    "展开说明": "Show details",
     "工具": "Tools",
     "工具数": "Tool count",
     "差了多少": "Difference",

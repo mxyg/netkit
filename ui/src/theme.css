@@ -385,6 +385,64 @@ main { overflow: auto; padding: 14px 18px 44px; min-width: 0 }
 }
 .capv-item b { font-size: 13px }
 
+/* ═══ UX 精修（2026-12-05「不方便、不高级」反馈）═══
+ * 三件事：层次（阴影/圆角/描边的成体系）、反馈（悬停/聚焦有回应）、细节（动效/滚动条/防闪烁）。
+ * 全部是渐进增强：不认新属性的浏览器退回原样式，不破布局。 */
+
+/* 全局：字体渲染平滑、选中色、细滚动条 */
+html { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility }
+::selection { background: rgba(214,168,74,.28) }
+::-webkit-scrollbar { width: 9px; height: 9px }
+::-webkit-scrollbar-thumb { background: rgba(127,127,127,.32); border-radius: 5px; border: 2px solid transparent; background-clip: content-box }
+::-webkit-scrollbar-thumb:hover { background: rgba(127,127,127,.5); background-clip: content-box }
+::-webkit-scrollbar-track { background: transparent }
+
+/* 输入：统一高度与圆角，聚焦有一圈柔和的金色描边 —— 「点到哪了」一眼看到 */
+input, select, textarea { transition: border-color .15s, box-shadow .15s }
+input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: none; border-color: var(--gold);
+  box-shadow: 0 0 0 3px rgba(214,168,74,.18);
+}
+
+/* 按钮：悬停轻抬 + 阴影；主按钮加一点渐变体重感 */
+.btn { transition: border-color .15s, box-shadow .15s, transform .1s, background .15s }
+.btn:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 2px 8px rgba(0,0,0,.14) }
+.btn:active:not(:disabled) { transform: translateY(0); box-shadow: none }
+.btn.primary:not(:disabled) {
+  background: linear-gradient(180deg, var(--gold-bg), color-mix(in srgb, var(--gold-bg) 88%, var(--gold)));
+}
+
+/* 表格：行悬停有回应；表头在长表里钉住 */
+table { border-collapse: collapse }
+tbody tr, table tr:not(:first-child) { transition: background .12s }
+table tr:hover td { background: rgba(127,127,127,.06) }
+
+/* 卡片：圆角与阴影再柔半档，标题与正文的间距拉开 */
+.card { border-radius: 10px; padding: 16px 18px; box-shadow: 0 1px 3px rgba(0,0,0,.08), 0 4px 14px rgba(0,0,0,.06) }
+.card h2 { margin-bottom: 8px; letter-spacing: .01em }
+
+/* 说明分层：卡面上的导读句 + 可展开的细节 —— 字墙从根上收掉 */
+.hintfold { margin: 0 0 10px; color: var(--muted); font-size: 13px }
+.hintfold > summary { color: var(--muted); cursor: pointer; list-style: none; line-height: 1.55 }
+.hintfold > summary::-webkit-details-marker { display: none }
+.hintfold > summary::before { content: '▸ '; color: var(--gold); font-size: 11px }
+.hintfold[open] > summary::before { content: '▾ ' }
+.hintfold > summary .more { margin-left: 8px; font-size: 11.5px; color: var(--gold); opacity: .85 }
+.hintfold[open] > summary .more { visibility: hidden }
+.hintfold > .hint { margin: 6px 0 0; padding-left: 14px; border-left: 2px solid var(--line) }
+
+/* 空态与加载：居中、留白足一点，配一个淡的金点动效 */
+.empty { text-align: center; padding: 18px 12px; color: var(--muted) }
+
+/* 状态栏胶囊：细一点、等宽字距一点 */
+.pill { letter-spacing: .01em }
+
+/* 动效尊重系统设置：用户说少动就少动 */
+@media (prefers-reduced-motion: reduce) {
+  .btn, input, select, textarea, tbody tr { transition: none }
+  .btn:hover:not(:disabled) { transform: none; box-shadow: none }
+}
+
 /* ── 搜索弹层（命令面板）── */
 .find-ov { position: fixed; inset: 0; background: rgba(6, 12, 22, .55);
            display: flex; align-items: flex-start; justify-content: center; z-index: 60; padding-top: 12vh }

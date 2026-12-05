@@ -472,7 +472,44 @@ async function show() {
   }
   bindEnts(main);
   decorate(main);
+  polishCardHints(main);
   applyPending();
+}
+
+/* ── 卡片说明分层（UX 精修 2026-12-05「不高级」反馈）──
+ * 每张卡开头的大段 <p class="hint"> 少则三五行多则十几行，第一眼是一堵字墙 ——
+ * 这是不方便、不高级的第一来源。规矩：第一句留在卡面上当导读，
+ * 其余收进「展开说明」，想要细节的人点开，不想要的从此不被打扰。
+ * ★ 只折 .card 的**直接子级**纯文字 hint（结果区里的行内 hint 不动）；
+ *   hint 里有控件/表格/明细的不折 —— 分层有风险的地方宁可不折。
+ * ★ 首句取第一个句号；句号位置太靠前（导语本身就短）或整段太短（<60 字）不折。
+ */
+const HINT_FOLD_MIN = 60;
+
+function polishCardHints(root) {
+  for (const p of root.querySelectorAll('.card > p.hint')) {
+    if (p.parentElement.querySelector('details.hintfold')) continue;
+    if (p.querySelector('input,button,select,table,details,textarea,ul,ol')) continue;
+    const text = (p.textContent || '').trim();
+    if (text.length < HINT_FOLD_MIN) continue;
+    let idx = text.indexOf('。');
+    if (idx < 12) idx = text.indexOf('；');
+    if (idx < 12 || idx > 140 || idx >= text.length - 8) continue;
+    const lead = text.slice(0, idx + 1);
+    const fold = document.createElement('details');
+    fold.className = 'hintfold';
+    const sum = document.createElement('summary');
+    sum.textContent = lead;
+    const more = document.createElement('span');
+    more.className = 'more';
+    more.textContent = t('展开说明');
+    sum.appendChild(more);
+    const body = document.createElement('div');
+    body.className = 'hint';
+    while (p.firstChild) body.appendChild(p.firstChild);
+    fold.append(sum, body);
+    p.replaceWith(fold);
+  }
 }
 
 /** 页头那一块：页名 + 这一页回答什么 + 相关页（相关页是从源码正文里量出来的，不是手配的）。 */
@@ -11886,7 +11923,7 @@ async function renderSettings(root) {
     <h2>${esc(t('关于'))}</h2>
     <table>
       <tr><td class="dim">${esc(t('产品'))}</td><td>${esc(t('昱弘网通 NetKit'))}</td></tr>
-      <tr><td class="dim">${esc(t('界面版本'))}</td><td>1.2.0</td></tr>
+      <tr><td class="dim">${esc(t('界面版本'))}</td><td>1.2.1</td></tr>
       <tr><td class="dim">${esc(t('界面语言'))}</td><td>${esc((LANGS.find((l) => l.id === I18N.lang) || LANGS[0]).name)}</td></tr>
       <tr><td class="dim">${esc(t('主题'))}</td><td>${esc(theme === 'system' ? t('跟随系统') : theme === 'dark' ? t('深色') : t('浅色'))}</td></tr>
     </table>
