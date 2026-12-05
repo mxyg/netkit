@@ -83,6 +83,9 @@ const (
 	capMaxFileMB        = 4096
 	// capMaxSeconds 一次最长盯一小时。再久该用持续监测那一类工具，而不是拿抓包当录像。
 	capMaxSeconds = 3600
+	// capMaxSegmentMinutes 长跑分段的档位上限。分段是给「盯着看一小时」用的，
+	// 超过一小时该去用 net.quality.*，不是把抓包拉得更长。
+	capMaxSegmentMinutes = 60
 	// capDefaultFlows 表上默认给多少条流。★ 只给前 N 条这件事一定另外写出来，
 	// 不许让人以为整张表就这些。
 	capDefaultFlows = 60
@@ -104,14 +107,15 @@ var captureDir string
 func SetCaptureDir(dir string) { captureDir = dir }
 
 type captureArgs struct {
-	Interface     string `json:"interface,omitempty"`
-	SnapLen       int    `json:"snapLen,omitempty"`
-	BufferMB      int    `json:"bufferMB,omitempty"`
-	Promisc       bool   `json:"promisc,omitempty"`
-	BlockRetireMS int    `json:"blockRetireMs,omitempty"`
-	Seconds       int    `json:"seconds,omitempty"`
-	MaxMB         int    `json:"maxMB,omitempty"`
-	File          string `json:"file,omitempty"`
+	Interface      string `json:"interface,omitempty"`
+	SnapLen        int    `json:"snapLen,omitempty"`
+	BufferMB       int    `json:"bufferMB,omitempty"`
+	Promisc        bool   `json:"promisc,omitempty"`
+	BlockRetireMS  int    `json:"blockRetireMs,omitempty"`
+	Seconds        int    `json:"seconds,omitempty"`
+	MaxMB          int    `json:"maxMB,omitempty"`
+	File           string `json:"file,omitempty"`
+	SegmentMinutes int    `json:"segmentMinutes,omitempty"`
 }
 
 // capturePlan 是定下来的一次采集口径。★ 校验与默认值只这一处：Describe（批准框里
@@ -125,6 +129,11 @@ type capturePlan struct {
 	seconds     int
 	maxBytes    int64
 	file        string
+	// segmentMinutes 长跑分段：抓过这么久就把当前 pcapng 收尾换新文件（0 = 不分段）。
+	// segment 是换算好的时长，loop 里按它对表；两格并存是因为 Describe 要说分钟，
+	// 收包那一路要的是可以直接比大小的 Duration。
+	segmentMinutes int
+	segment        time.Duration
 }
 
 func captureTiming(a captureArgs) (capturePlan, error) {
@@ -157,6 +166,16 @@ func captureTiming(a captureArgs) (capturePlan, error) {
 	}
 	if p.seconds > capMaxSeconds {
 		return p, fmt.Errorf("seconds 最多 %d（要盯更久用 net.quality.*，抓包不当录像用）", capMaxSeconds)
+	}
+	if a.SegmentMinutes < 0 {
+		return p, fmt.Errorf("segmentMinutes 不能是负数")
+	}
+	if a.SegmentMinutes > capMaxSegmentMinutes {
+		return p, fmt.Errorf("segmentMinutes 最多 %d（要盯更久同样用 net.quality.*）", capMaxSegmentMinutes)
+	}
+	if a.SegmentMinutes > 0 {
+		p.segmentMinutes = a.SegmentMinutes
+		p.segment = time.Duration(a.SegmentMinutes) * time.Minute
 	}
 	if a.MaxMB > 0 {
 		if a.MaxMB > capMaxFileMB {
@@ -198,6 +217,21 @@ type captureLedger struct {
 	lossy      bool
 	// 只读了文件前一段：★ 报出来，不然半截文件的结论会被当成整份的。
 	partialRead bool
+	// 长跑分段的账。★ 记在账上而不是算出来：段是「文件换过几次」的事实，
+	// 事后从包数与时长去推，推出来的是猜的。
+	// segStart / segPackets 是正在写的这一段；换文件或收口时并进 segments。
+	segments   []captureSegment
+	segStart   time.Time
+	segPackets int
+}
+
+// captureSegment 是已经落完盘的一段：换过文件之后，「哪一段包在哪份文件里」
+// 只能靠这张小表说，不然现场拿着 5 份文件不知道先看哪份。
+type captureSegment struct {
+	File      string    `json:"file"`
+	StartedAt time.Time `json:"startedAt"`
+	EndedAt   time.Time `json:"endedAt"`
+	Packets   int       `json:"packets"`
 }
 
 var captureSource = struct {
@@ -262,7 +296,19 @@ func (r *captureRun) loop() {
 				r.led.table.SetInterfaces(ifs)
 			}
 		}
+		// 长跑分段：这一段的时长到了，就把当前文件收尾、换个新文件接着写。
+		// ★ 检查放在收包计数**之前**：过了点的那一包要落进新的一段，
+		//   段账才是「这段文件里有哪几包」的事实。检查跟着包走而不是挂定时器，
+		//   分段与写盘同在这一次加锁里 —— 没包进来时不硬切空文件。
+		if r.plan.segment > 0 && time.Since(r.led.segStart) >= r.plan.segment {
+			if err := r.rotateLocked(); err != nil {
+				captureSource.mu.Unlock()
+				r.finish(err)
+				return
+			}
+		}
 		r.led.packets++
+		r.led.segPackets++
 		r.led.bytes += int64(len(p.Data))
 		var writeErr error
 		if writeErr = r.wr.WritePacket(p.InterfaceIndex, p.Timestamp, p.Data, p.OrigLen); writeErr == nil {
@@ -285,6 +331,40 @@ func (r *captureRun) loop() {
 			return
 		}
 	}
+}
+
+// rotateLocked 把当前文件收尾、开下一个段文件。调用方必须已经握着 captureSource.mu。
+func (r *captureRun) rotateLocked() error {
+	r.led.segments = append(r.led.segments, captureSegment{
+		File: r.led.path, StartedAt: r.led.segStart, EndedAt: time.Now(), Packets: r.led.segPackets,
+	})
+	_ = r.wr.Flush()
+	_ = r.file.Close()
+	path := nextCaptureSegmentPath(r.plan, len(r.led.segments)+1)
+	f, err := captureCreateFile(path)
+	if err != nil {
+		return err
+	}
+	wr, werr := capture.NewWriter(f, r.led.ifaces)
+	if werr != nil {
+		_ = f.Close()
+		return werr
+	}
+	r.led.path = path
+	r.led.segStart = time.Now()
+	r.led.segPackets = 0
+	r.wr, r.file = wr, f
+	return nil
+}
+
+// nextCaptureSegmentPath 定第 n 个段文件的名字。★ 绝不覆盖：段文件沿用
+// captureCreateFile 的 O_EXCL，撞了名字宁可让这一路出错停，也不动别人那份现场。
+func nextCaptureSegmentPath(p capturePlan, n int) string {
+	if p.file != "" {
+		return strings.TrimSuffix(p.file, ".pcapng") + fmt.Sprintf("-part%d.pcapng", n)
+	}
+	return filepath.Join(captureDir,
+		fmt.Sprintf("netkit-%s.pcapng", time.Now().Format("20060102-150405.000")))
 }
 
 // requestStop 请这一路收手：记下理由，再把采集口关掉，让正堵在 Next 上的那一路退出来。
@@ -327,6 +407,14 @@ func (r *captureRun) finish(err error) {
 	if r.led.stopWhy == "" {
 		r.led.stopWhy = why
 	}
+	// 分段那一路的最后一段也要收进账：正在写的这一段（哪怕一个包都没进来）
+	// 也是「这份抓包由哪几份文件组成」的一格，漏了它 stop 的清单就少一段。
+	if r.plan.segment > 0 && !r.led.segStart.IsZero() {
+		r.led.segments = append(r.led.segments, captureSegment{
+			File: r.led.path, StartedAt: r.led.segStart, EndedAt: r.led.stoppedAt, Packets: r.led.segPackets,
+		})
+		r.led.segStart = time.Time{}
+	}
 	// ★ 关口之前那一格的账要拿走：口一关，这一档的丢包计数在许多平台上就归零了，
 	//   停完之后再来问「这一路丢了几包」只能得到一个说不出话的 0。
 	st := r.src.Stats()
@@ -350,8 +438,11 @@ func (r *captureRun) finish(err error) {
 		r.cancel()
 	}
 	if r.journal != "" {
-		_ = journal.MarkReverted(r.journal,
-			fmt.Sprintf("抓包已停（%s）：共 %d 包，文件 %s", why, packets, path))
+		note := fmt.Sprintf("抓包已停（%s）：共 %d 包，文件 %s", why, packets, path)
+		if segs := captureSegmentClause(r.led); segs != "" {
+			note += "。" + segs
+		}
+		_ = journal.MarkReverted(r.journal, note)
 	}
 }
 
@@ -399,10 +490,12 @@ var captureStartTool = ots.Tool{
 	      "description": "一块攒多久就强制交给界面，默认 100ms。★ 没有这一档，低流量时会「抓到了但看不见」：包躺在没退休的块里，看着就像网络没流量 —— 这一格就是把「等不到包」和「真的没包」分开的那把刀。"},
 	    "seconds": {"type": "integer", "minimum": 1, "maximum": 3600,
 	      "description": "到这么久自己停，默认不停（一直抓到 net.capture.stop）。★ 挂着不停会把盘写满，而现场往往只有这一台机器能登录。"},
-	    "maxMB": {"type": "integer", "minimum": 1, "maximum": 4096,
-	      "description": "文件到这么大就停，默认 256MB。★ 到顶停下来会写「是到上限了，不是没流量」。"},
-	    "file": {"type": "string",
-	      "description": "落到哪个绝对路径（默认落在 NetKit 数据目录，文件名带时刻）。★ 已经存在的文件直接拒，不覆盖：现场那一份证据没了是不可逆的。"}
+    "maxMB": {"type": "integer", "minimum": 1, "maximum": 4096,
+      "description": "文件到这么大就停，默认 256MB。★ 到顶停下来会写「是到上限了，不是没流量」。"},
+    "segmentMinutes": {"type": "integer", "minimum": 1, "maximum": 60,
+      "description": "长跑分段：抓过这么久就把当前 pcapng 收尾、换一个新文件接着写（每段打开都快，也方便按时刻翻）。不填 = 整路写一个文件，行为与从前完全一样。★ 分段按收到的包来切：没包进来时不硬切空文件。每一段的文件名、起止时刻与包数都列在 status 与 stop 的结果里。"},
+    "file": {"type": "string",
+      "description": "落到哪个绝对路径（默认落在 NetKit 数据目录，文件名带时刻）。★ 已经存在的文件直接拒，不覆盖：现场那一份证据没了是不可逆的。"}
 	  }
 	}`),
 	Describe: describeCaptureStart,
@@ -428,6 +521,9 @@ func describeCaptureStart(raw json.RawMessage) string {
 		s += fmt.Sprintf("，最长 %s 自己停", humanDur(time.Duration(p.seconds)*time.Second))
 	} else {
 		s += "，一直抓到你调 net.capture.stop 停为止"
+	}
+	if p.segmentMinutes > 0 {
+		s += fmt.Sprintf("，每 %d 分钟换一个新文件继续抓（每一段的文件名与包数都会列出来）", p.segmentMinutes)
 	}
 	if captureDir == "" && p.file == "" {
 		s += "。★ 找不到用户配置目录，文件没地方落 —— 这一路开不起来"
@@ -518,6 +614,7 @@ func startCapture(ctx context.Context, raw json.RawMessage) (any, error) {
 			table:     flow.NewTable(flow.Options{}),
 			ifaces:    ifaces,
 			startedAt: time.Now(),
+			segStart:  time.Now(),
 		},
 	}
 	// ★ 口表一开头就要交给表：链路类型是按口查的，表上口表空着的时候，
@@ -537,7 +634,8 @@ func startCapture(ctx context.Context, raw json.RawMessage) (any, error) {
 	id, err := journal.Register("capture", describeCaptureStart(raw),
 		map[string]any{"capturing": false},
 		map[string]any{"interface": plan.iface, "file": path,
-			"snapLen": plan.snapLen, "maxMB": int(plan.maxBytes >> 20)})
+			"snapLen": plan.snapLen, "maxMB": int(plan.maxBytes >> 20),
+			"segmentMinutes": plan.segmentMinutes})
 	if err != nil {
 		_ = f.Close()
 		_ = src.Close()
@@ -645,6 +743,13 @@ func captureRunningVerdict(r *captureRun, extra string) ots.Verdict {
 	if r.plan.seconds > 0 {
 		note += fmt.Sprintf("到 %s 自己停。", humanDur(time.Duration(r.plan.seconds)*time.Second))
 	}
+	if r.plan.segment > 0 {
+		note += fmt.Sprintf("每 %d 分钟换一个新文件（status 与 stop 里会列出每一段的文件与包数）。", r.plan.segmentMinutes)
+		if ss := captureSegmentValues(r.led); ss != nil {
+			vals["segments"] = ss
+		}
+		vals["segmentMinutes"] = r.plan.segmentMinutes
+	}
 	note += "★ 文件里是原始包（含明文口令），表才是脱敏的。看表调 net.capture.flows。"
 	if extra != "" {
 		note = extra + "\n" + note
@@ -748,7 +853,41 @@ func captureLedgerValues(led *captureLedger) map[string]any {
 		v["stoppedAt"] = led.stoppedAt.Format(time.RFC3339)
 		v["spanMs"] = led.stoppedAt.Sub(led.startedAt).Milliseconds()
 	}
+	if ss := captureSegmentValues(led); ss != nil {
+		v["segments"] = ss
+	}
 	return v
+}
+
+// captureSegmentValues 把分段账翻成对外的形状。★ 文件名、起止、包数三格都要有：
+// 现场拿着几份文件翻，靠的就是这三格对时刻。
+func captureSegmentValues(led *captureLedger) []any {
+	if len(led.segments) == 0 {
+		return nil
+	}
+	out := make([]any, 0, len(led.segments))
+	for _, s := range led.segments {
+		out = append(out, map[string]any{
+			"file":      s.File,
+			"startedAt": s.StartedAt.Format(time.RFC3339),
+			"endedAt":   s.EndedAt.Format(time.RFC3339),
+			"packets":   s.Packets,
+		})
+	}
+	return out
+}
+
+// captureSegmentClause 把全部段列成一段人话（stop 的 note 与账本都要用）。
+func captureSegmentClause(led *captureLedger) string {
+	if len(led.segments) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, s := range led.segments {
+		parts = append(parts, fmt.Sprintf("%s（%s – %s，%d 包）",
+			s.File, s.StartedAt.Format("15:04:05"), s.EndedAt.Format("15:04:05"), s.Packets))
+	}
+	return fmt.Sprintf("分了 %d 段：%s。", len(led.segments), strings.Join(parts, "；"))
 }
 
 func captureWhyClause(why string) string {
@@ -822,6 +961,9 @@ func stopCapture(ctx context.Context, raw json.RawMessage) (any, error) {
 		humanDur(r.led.stoppedAt.Sub(r.led.startedAt)), r.led.path)
 	if r.led.writeErr != "" {
 		note += "★ 那一路写文件出过错：" + r.led.writeErr + "（文件可能不完整）"
+	}
+	if ss := captureSegmentClause(r.led); ss != "" {
+		note += "\n" + ss
 	}
 	note += "★ 这是原始包，里面有明文口令与团体名：整份文件发给谁就等于发给了谁，" +
 		"要给人看结论就发 net.capture.flows 那张表（脱过敏的）。"

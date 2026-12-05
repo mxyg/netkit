@@ -205,11 +205,19 @@ function applyTheme() {
     btn.title = theme === 'system' ? t('主题：跟随系统') : theme === 'dark' ? t('主题：深色') : t('主题：浅色');
   }
 }
+let themeFadeTimer = null;
 function setTheme(v) {
   if (!['system', 'dark', 'light'].includes(v) || v === theme) return;
   theme = v;
   try { localStorage.setItem(THEME_KEY, v); } catch (_) { /* 存不上就这一趟不记住 */ }
+  // 渐变只在换肤这一瞬开：平时全局挂 transition 会连悬停/滚动一起拖慢。
+  // 根上加 .theme-fade（theme.css 里只放行背景/描边/文字色三样），250ms 后摘掉；
+  // 连点也安全：上一趟的定时器先清掉，摘类永远由最后一趟负责。
+  const rootEl = document.documentElement;
+  rootEl.classList.add('theme-fade');
   applyTheme();
+  clearTimeout(themeFadeTimer);
+  themeFadeTimer = setTimeout(() => rootEl.classList.remove('theme-fade'), 250);
 }
 function cycleTheme() { setTheme(theme === 'system' ? 'dark' : theme === 'dark' ? 'light' : 'system'); }
 
@@ -255,6 +263,18 @@ const NAVOPEN_KEY = 'netkit.navopen';
 let navOpen = (() => {
   try { return JSON.parse(localStorage.getItem(NAVOPEN_KEY) || 'null') || {}; } catch (_) { return {}; }
 })();
+
+/* 组头折叠（FB-02 候选）：点树头收起/展开这一组的页面树，状态按组记在 netkit.navfold。
+ * 与上面那份 navopen 不同，这份真的被 renderNav 用着；缺组/存不上都当「展开」。 */
+const NAVFOLD_KEY = 'netkit.navfold';
+let navFold = (() => {
+  try { return JSON.parse(localStorage.getItem(NAVFOLD_KEY) || 'null') || {}; } catch (_) { return {}; }
+})();
+function toggleNavFold(g) {
+  navFold[g] = !navFold[g];
+  try { localStorage.setItem(NAVFOLD_KEY, JSON.stringify(navFold)); } catch (_) { /* 存不上就这一趟不记住 */ }
+  renderNav();
+}
 
 function navBtn(p) {
   const b = document.createElement('button');
@@ -329,18 +349,24 @@ function renderNav() {
   const g = group || PAGES[0].g;
   const inGroup = PAGES.filter((x) => x.g === g && inMode(x));
   if (!inGroup.length) return;
-  const head = document.createElement('div');
-  head.className = 'treehead';
+  // 组头可折叠（FB-02 候选）：点一下收起/展开这一组的页面树，▾/▸ 随状态转。
+  const head = document.createElement('button');
+  head.type = 'button';
+  head.className = 'treehead' + (navFold[g] ? ' closed' : '');
   head.innerHTML = `<span>${esc(g)}</span><span class="cnt">${inGroup.length} ${esc(t('个页面'))}</span>`;
+  head.title = navFold[g] ? t('展开这一组') : t('收起这一组');
+  head.onclick = () => toggleNavFold(g);
   nav.appendChild(head);
-  const body = document.createElement('div');
-  body.className = 'treebody';
-  let proDone = false;
-  for (const p of inGroup) {
-    if (p.pro && !proDone) { body.appendChild(proSep()); proDone = true; }
-    body.appendChild(navBtn(p));
+  if (!navFold[g]) {
+    const body = document.createElement('div');
+    body.className = 'treebody';
+    let proDone = false;
+    for (const p of inGroup) {
+      if (p.pro && !proDone) { body.appendChild(proSep()); proDone = true; }
+      body.appendChild(navBtn(p));
+    }
+    nav.appendChild(body);
   }
-  nav.appendChild(body);
   const foot = document.createElement('div');
   // 模式切换没了（高级功能就在树上「高级」一段里），底部不再放提示条。
 }
@@ -6514,7 +6540,10 @@ function deviceTable(devices) {
   const tagf = card.querySelector('#tagf');
   const cnt = card.querySelector('#tagcnt');
   if (!devices.length) {
-    box.innerHTML = t('<div class=\"empty\">还没有登记设备。在下面填地址和账号加一台，SSH 通了就能诊断、传文件、开桌面。</div>');
+    // 空态带上下一步（FB-02 候选）：一句话说清去哪，按钮直达扫描剧本。
+    box.innerHTML = t('<div class=\"empty\">还没有登记设备。在下面填地址和账号加一台，SSH 通了就能诊断、传文件、开桌面。</div>')
+      + t('<div class=\"empty\" style=\"padding-top:4px\"><button class="btn sm" id="dt-scan">{0}</button></div>', [t('先去扫一台')]);
+    box.querySelector('#dt-scan').onclick = () => goto('scenario', { scene: 'find-device' });
     return card;
   }
   const paint = () => {
@@ -9755,10 +9784,68 @@ async function renderCapture(root) {
   root.appendChild(captureTimelineCard());
   root.appendChild(captureFlowsCard());
   root.appendChild(captureFlowCard());
+  // ★ DNS 问答与 TLS 握手（1.3 P2）：放流明细后面 —— 首屏（目标清单/开抓包/时间线）不变
+  root.appendChild(captureDeepCard());
   root.appendChild(captureOpenCard());
   // ★ 第五张：对端那一路。放在最后是因为它依赖前面这几张的表 ——
   //   取回来的那份顶进的就是同一张账，人看完这一张就往下滑到「看表」那一张。
   root.appendChild(peerCaptureCard());
+}
+
+/* ── DNS 问答与 TLS 握手（1.3 P2）：「解析」和「握手」两个最容易出问题的环节单独立账 ── */
+function captureDeepCard() {
+  const card = $(t(`<div class="card">
+    <h2>DNS 问答与 TLS 握手</h2>
+    <p class="hint">DNS 表一行一条答案：同域名出现多个不同答案的整组标红——劫持、污染、fake-ip 都长这个样子。
+      TLS 表只看公开握手信息（SNI、握手走到哪、被没被 RST）：不解证书、不碰密文——「喊出域名之后被 RST」
+      和「连都没连上」在这一格是两种长得不一样的行。</p>
+    <div class="row">
+      <div class="w-lg"><label>只看这个域名（留空=全部）</label><input id="cdp-host"></div>
+      <div style="flex:0 0 auto;min-width:0"><label>&nbsp;</label>
+        <button class="btn" id="cdp-dns" type="button">查 DNS 问答</button>
+        <button class="btn" id="cdp-tls" type="button" style="margin-left:8px">看 TLS 握手</button>
+      </div>
+    </div>
+    <div id="cdp-out" style="margin-top:14px"></div>
+  </div>`));
+  const out = card.querySelector('#cdp-out');
+  const host = () => card.querySelector('#cdp-host').value.trim();
+  const read = async (which) => {
+    const args = {};
+    if (host()) args.host = host();
+    out.innerHTML = t('<div class="empty">{0}</div>', [t('读取中…')]);
+    const r = await call(which === 'dns' ? 'net.capture.dns' : 'net.capture.tls', args);
+    if (!r.ok) { out.innerHTML = t('<div class="empty">出不来：{0}</div>', [esc(r.message || r.error)]); return; }
+    const v = r.values || {};
+    let rows = '';
+    if (which === 'dns') {
+      rows = (v.rows || []).map((x) => `<tr class="${x.anomaly ? 'capbad' : ''}">
+        <td><code>${esc(x.domain || '')}</code>${x.anomaly ? t('<span class="warn">〔多答案〕</span>') : ''}</td>
+        <td class="dim">${esc(x.type || '')}</td>
+        <td class="dim">${esc(x.answerer || '')}</td>
+        <td style="word-break:break-all">${esc(x.answer || (x.answered ? '—' : t('没有等到答')))}</td>
+        <td class="dim">${x.rcode != null ? esc(x.rcode) : ''}</td>
+        <td class="dim">${x.latencyMs != null ? esc(x.latencyMs) + ' ms' : ''}</td>
+      </tr>`).join('');
+      if (!rows) { out.innerHTML = t('<div class="empty">{0}</div>', [t('这一段里没有 DNS 问答：要么没人问过，要么报文没被抓到。')]); return; }
+      out.innerHTML = t('<table><tr><th>{0}</th><th>{1}</th><th>{2}</th><th>{3}</th><th>{4}</th><th>{5}</th></tr>{6}</table>',
+        [t('域名'), t('类型'), t('应答方'), t('答案'), 'rcode', t('耗时'), rows]);
+    } else {
+      rows = (v.rows || []).map((x) => `<tr class="${x.handshake === 'reset' ? 'capbad' : ''}">
+        <td><code>${esc(x.domain || '')}</code></td>
+        <td><code class="dim">${esc(x.handshake || '—')}</code></td>
+        <td class="dim">${x.rst ? `<span class="warn">${esc(x.rst)}</span>` : '0'}</td>
+        <td class="dim" style="word-break:break-all">${esc(x.endpoints || '')}</td>
+        <td class="dim">${esc(x.packets ?? '')} / ${esc(x.bytes ?? '')}</td>
+      </tr>`).join('');
+      if (!rows) { out.innerHTML = t('<div class="empty">{0}</div>', [t('这一段里没有带 SNI 的 TLS 流：可能从会话中间开始抓的，或者走的是不签名的连接。')]); return; }
+      out.innerHTML = t('<table><tr><th>{0}</th><th>{1}</th><th>RST</th><th>{2}</th><th>{3}</th></tr>{4}</table>',
+        [t('域名'), t('握手'), t('端点'), t('包 / 字节'), rows]);
+    }
+  };
+  card.querySelector('#cdp-dns').onclick = () => read('dns');
+  card.querySelector('#cdp-tls').onclick = () => read('tls');
+  return card;
 }
 
 const capClock = (s) => (s ? fmtStamp(s) : '—');
@@ -9863,7 +9950,7 @@ function capAccount(v) {
 }
 
 function captureCard() {
-  const card = $(t('<div class=\"card\">\n    <h2>开一路抓包 <span id=\"cap-top\"></span></h2>\n    <p class=\"hint\">把这台机器上（或点名的那块网卡）<strong>每一个包原样</strong>落到一个 pcapng 文件里，\n      同时按流聚合成一张表。★ 默认就留全帧（一包 1600 字节）：「半截报文」是最难查的一种假象 ——\n      长度看着对，内容却是空的。\n      ★ <strong>文件里是原始包，含明文口令、SNMP 团体名、国标 digest response</strong>：\n      发给同事或 AI 的是下面那张脱敏的表，不是这个文件。\n      ★ 这一路会一直占着采集口、一直往盘上写，所以要你点头；一次只开一路，\n      那颗「停」只会停当前这一路。\n      ★ 丢包十有八九是内核环小了（默认 4MB，百兆口全速撑不到一秒），不是网络慢：\n      报了丢包就先把环调大或只抓点名的那块口再抓一次。</p>\n    <div class=\"row\">\n      <div style=\"flex:1 1 200px\"><label>只抓哪块网卡</label>\n        <select id=\"cap-iface\"><option value=\"\">所有网卡（含回环）</option></select></div>\n      <div style=\"flex:0 0 140px\"><label>最长抓多少秒（空=不停）</label>\n        <input id=\"cap-seconds\" placeholder=\"默认一直抓到你点停\"></div>\n      <div style=\"flex:0 0 140px\"><label>文件上限 MB</label>\n        <input id=\"cap-max\" placeholder=\"默认 256\"></div>\n      <div style=\"flex:0 0 140px\"><label>内核环 MB</label>\n        <input id=\"cap-buffer\" placeholder=\"默认 4\"></div>\n    </div>\n    <div class=\"row\" style=\"margin-top:6px\">\n      <div style=\"flex:0 0 160px\"><label>一包留多少字节</label>\n        <input id=\"cap-snap\" placeholder=\"默认 1600（全帧）\"></div>\n      <div style=\"flex:1 1 260px\"><label>落到哪个完整路径（空=NetKit 数据目录，文件名带时刻）</label>\n        <input id=\"cap-file\" placeholder=\"已经存在的文件会被直接拒，不覆盖\"></div>\n      <div style=\"flex:0 0 auto;min-width:0\"><label>&nbsp;</label>\n        <label class=\"dim\" style=\"font-weight:400\"><input type=\"checkbox\" id=\"cap-promisc\"> 混杂模式（不是发给本机的帧也收）</label></div>\n    </div>\n    <p class=\"hint\" style=\"margin-top:6px\">★ 混杂模式不是「抓到别人的包」的开关：交换机上本来就收不到别人的单播，\n      那一档要端口镜像。它只对集线器和镜像口有意义，而且虚拟口与部分无线网卡会直接拒。</p>\n    <div class=\"row\" style=\"margin-top:6px\">\n      <div style=\"flex:0 0 auto;min-width:0\">\n        <button class=\"btn danger\" id=\"cap-go\">开始抓包</button>\n        <button class=\"btn\" id=\"cap-refresh\">刷新状态</button>\n        <button class=\"btn danger\" id=\"cap-stop\" style=\"display:none\">立刻停掉</button>\n        <button class=\"btn\" id=\"cap-reveal\" style=\"display:none\">去看这一张表</button>\n      </div>\n    </div>\n    <div id=\"cap-err\" style=\"margin-top:12px\"></div>\n    <div id=\"cap-out\" style=\"margin-top:14px\"></div>\n  </div>'));
+  const card = $(t('<div class=\"card\">\n    <h2>开一路抓包 <span id=\"cap-top\"></span></h2>\n    <p class=\"hint\">把这台机器上（或点名的那块网卡）<strong>每一个包原样</strong>落到一个 pcapng 文件里，\n      同时按流聚合成一张表。★ 默认就留全帧（一包 1600 字节）：「半截报文」是最难查的一种假象 ——\n      长度看着对，内容却是空的。\n      ★ <strong>文件里是原始包，含明文口令、SNMP 团体名、国标 digest response</strong>：\n      发给同事或 AI 的是下面那张脱敏的表，不是这个文件。\n      ★ 这一路会一直占着采集口、一直往盘上写，所以要你点头；一次只开一路，\n      那颗「停」只会停当前这一路。\n      ★ 丢包十有八九是内核环小了（默认 4MB，百兆口全速撑不到一秒），不是网络慢：\n      报了丢包就先把环调大或只抓点名的那块口再抓一次。</p>\n    <div class=\"row\">\n      <div style=\"flex:1 1 200px\"><label>只抓哪块网卡</label>\n        <select id=\"cap-iface\"><option value=\"\">所有网卡（含回环）</option></select></div>\n      <div class=\"w-sm\"><label>最长抓多少秒（空=不停）</label>\n        <input id=\"cap-seconds\" placeholder=\"默认一直抓到你点停\"></div>\n      <div class=\"w-sm\"><label>文件上限 MB</label>\n        <input id=\"cap-max\" placeholder=\"默认 256\"></div>\n      <div class=\"w-sm\"><label>内核环 MB</label>\n        <input id=\"cap-buffer\" placeholder=\"默认 4\"></div>\n    </div>\n    <div class=\"row\" style=\"margin-top:6px\">\n      <div class=\"w-sm\"><label>一包留多少字节</label>\n        <input id=\"cap-snap\" placeholder=\"默认 1600（全帧）\"></div>\n      <div style=\"flex:1 1 260px\"><label>落到哪个完整路径（空=NetKit 数据目录，文件名带时刻）</label>\n        <input id=\"cap-file\" placeholder=\"已经存在的文件会被直接拒，不覆盖\"></div>\n      <div style=\"flex:0 0 auto;min-width:0\"><label>&nbsp;</label>\n        <label class=\"dim\" style=\"font-weight:400\"><input type=\"checkbox\" id=\"cap-promisc\"> 混杂模式（不是发给本机的帧也收）</label></div>\n    </div>\n    <p class=\"hint\" style=\"margin-top:6px\">★ 混杂模式不是「抓到别人的包」的开关：交换机上本来就收不到别人的单播，\n      那一档要端口镜像。它只对集线器和镜像口有意义，而且虚拟口与部分无线网卡会直接拒。</p>\n    <div class=\"row\" style=\"margin-top:6px\">\n      <div style=\"flex:0 0 auto;min-width:0\">\n        <button class=\"btn danger\" id=\"cap-go\">开始抓包</button>\n        <button class=\"btn\" id=\"cap-refresh\">刷新状态</button>\n        <button class=\"btn danger\" id=\"cap-stop\" style=\"display:none\">立刻停掉</button>\n        <button class=\"btn\" id=\"cap-reveal\" style=\"display:none\">去看这一张表</button>\n      </div>\n    </div>\n    <div id=\"cap-err\" style=\"margin-top:12px\"></div>\n    <div id=\"cap-out\" style=\"margin-top:14px\"></div>\n  </div>'));
 
   const out = card.querySelector('#cap-out');
   const errBox = card.querySelector('#cap-err');
@@ -10062,7 +10149,7 @@ function capTableOut(code, v, note) {
 }
 
 function captureFlowsCard() {
-  const card = $(t('<div class=\"card\">\n    <h2>这一张流表 <span id=\"cf-top\"></span></h2>\n    <p class=\"hint\">把当前这一路（或刚导入的那份文件）按流聚合成一张表：端点、包数与字节、\n      两个方向各自的账、TCP 走到哪一步、认出的应用协议（以及它是<strong>按内容</strong>还是<strong>只按端口</strong>认的），\n      还有这一条流自己的全部判定。★ 表是整表<strong>脱敏</strong>的：认证那几格只留「带没带、多长」——\n      看不到口令不代表设备没带口令。\n      ★ 一条流上可以走一万包，所以「675 包 / 1 条流」不是表漏了什么。\n      只列前 N 条时一定会另外写出来还剩多少条没列。</p>\n    <div class=\"row\">\n      <div style=\"flex:0 0 160px\"><label>只看这个协议</label>\n        <input id=\"cf-app\" placeholder=\"rtsp / sip / onvif / mqtt / snmp / dhcp / dns / rtp\"></div>\n      <div style=\"flex:1 1 200px\"><label>只看端点带这一串的流</label>\n        <input id=\"cf-host\" placeholder=\"设备只有一台的时候用它把表收干净\"></div>\n      <div style=\"flex:0 0 130px\"><label>最多列几条流</label>\n        <input id=\"cf-flows\" placeholder=\"默认 60，最多 500\"></div>\n      <div style=\"flex:0 0 auto;min-width:0\"><label>&nbsp;</label>\n        <button class=\"btn\" id=\"cap-flows-go\">刷新这张表</button></div>\n    </div>\n    <div id=\"cf-out\" style=\"margin-top:14px\"></div>\n  </div>'));
+  const card = $(t('<div class=\"card\">\n    <h2>这一张流表 <span id=\"cf-top\"></span></h2>\n    <p class=\"hint\">把当前这一路（或刚导入的那份文件）按流聚合成一张表：端点、包数与字节、\n      两个方向各自的账、TCP 走到哪一步、认出的应用协议（以及它是<strong>按内容</strong>还是<strong>只按端口</strong>认的），\n      还有这一条流自己的全部判定。★ 表是整表<strong>脱敏</strong>的：认证那几格只留「带没带、多长」——\n      看不到口令不代表设备没带口令。\n      ★ 一条流上可以走一万包，所以「675 包 / 1 条流」不是表漏了什么。\n      只列前 N 条时一定会另外写出来还剩多少条没列。</p>\n    <div class=\"row\">\n      <div class=\"w-sm\"><label>只看这个协议</label>\n        <input id=\"cf-app\" placeholder=\"rtsp / sip / onvif / mqtt / snmp / dhcp / dns / rtp\"></div>\n      <div style=\"flex:1 1 200px\"><label>只看端点带这一串的流</label>\n        <input id=\"cf-host\" placeholder=\"设备只有一台的时候用它把表收干净\"></div>\n      <div class=\"w-xs\"><label>最多列几条流</label>\n        <input id=\"cf-flows\" placeholder=\"默认 60，最多 500\"></div>\n      <div style=\"flex:0 0 auto;min-width:0\"><label>&nbsp;</label>\n        <button class=\"btn\" id=\"cap-flows-go\">刷新这张表</button></div>\n    </div>\n    <div id=\"cf-out\" style=\"margin-top:14px\"></div>\n  </div>'));
   const out = card.querySelector('#cf-out');
   const top = card.querySelector('#cf-top');
 
@@ -10125,7 +10212,7 @@ function capMsgRow(m) {
 }
 
 function captureFlowCard() {
-  const card = $(t('<div class=\"card\">\n    <h2>某一条流的明细 <span id=\"cd-top\"></span></h2>\n    <p class=\"hint\">一条流的报文列表（每条一起始行 / 方法 / 状态码 / 关键字段）、跨流引用、\n      以及这一条自己的判定与注记。★ 字段是脱过敏的：认证那几格只留「带没带、多长」。\n      要看真正的包去磁盘上那份 pcapng（原始包，含明文口令，自己权衡发给谁）。\n      key 从上表每一行末那个按钮带过来就行。</p>\n    <div class=\"row\">\n      <div style=\"flex:1 1 300px\"><label>哪一条流（key）</label>\n        <input id=\"cd-key\" placeholder=\"从上表点「看这一条」自动带过来\"></div>\n      <div style=\"flex:0 0 130px\"><label>最多列几条报文</label>\n        <input id=\"cd-msg\" placeholder=\"默认 40，最多 200\"></div>\n      <div style=\"flex:0 0 auto;min-width:0\"><label>&nbsp;</label>\n        <button class=\"btn\" id=\"cd-go\">读这一条</button></div>\n    </div>\n    <div id=\"cd-out\" style=\"margin-top:14px\"></div>\n  </div>'));
+  const card = $(t('<div class=\"card\">\n    <h2>某一条流的明细 <span id=\"cd-top\"></span></h2>\n    <p class=\"hint\">一条流的报文列表（每条一起始行 / 方法 / 状态码 / 关键字段）、跨流引用、\n      以及这一条自己的判定与注记。★ 字段是脱过敏的：认证那几格只留「带没带、多长」。\n      要看真正的包去磁盘上那份 pcapng（原始包，含明文口令，自己权衡发给谁）。\n      key 从上表每一行末那个按钮带过来就行。</p>\n    <div class=\"row\">\n      <div style=\"flex:1 1 300px\"><label>哪一条流（key）</label>\n        <input id=\"cd-key\" placeholder=\"从上表点「看这一条」自动带过来\"></div>\n      <div class=\"w-xs\"><label>最多列几条报文</label>\n        <input id=\"cd-msg\" placeholder=\"默认 40，最多 200\"></div>\n      <div style=\"flex:0 0 auto;min-width:0\"><label>&nbsp;</label>\n        <button class=\"btn\" id=\"cd-go\">读这一条</button></div>\n    </div>\n    <div id=\"cd-out\" style=\"margin-top:14px\"></div>\n  </div>'));
   const out = card.querySelector('#cd-out');
   const top = card.querySelector('#cd-top');
   const key = card.querySelector('#cd-key');
@@ -10173,7 +10260,7 @@ function captureFlowCard() {
 }
 
 function captureOpenCard() {
-  const card = $(t('<div class=\"card\">\n    <h2>打开一份现成的抓包文件 <span id=\"co-top\"></span></h2>\n    <p class=\"hint\">同事用 tcpdump 抓的、设备导出来的、Wireshark 转出来的都算（pcapng 与老 pcap 都认），\n      出与本机抓包<strong>同一张表</strong>：按流聚合、协议专解、逐条判定、整表脱敏。\n      ★ 这个工具只读，不改它、不删它。\n      ★ 有包数上限（默认 20 万）：撞到就停下并明写「只读了前 N 包」——\n      悄悄读完一半就给整份的判断，是最坏的一种错。\n      ★ 这一档也是「这台机器压根抓不了包」时的退路：抓不了就让能抓的人抓一份发过来，\n      在这里打开，看的是同一张表。表是脱敏的，<strong>原始文件里有明文口令</strong>，转发时自己权衡。</p>\n    <div class=\"row\">\n      <div style=\"flex:1 1 320px\"><label>文件完整路径</label>\n        <input id=\"co-file\" placeholder=\"/Users/you/captures/x.pcapng\"></div>\n      <div style=\"flex:0 0 150px\"><label>最多读多少包</label>\n        <input id=\"co-packets\" placeholder=\"默认 200000\"></div>\n      <div style=\"flex:0 0 auto;min-width:0\"><label>&nbsp;</label>\n        <button class=\"btn\" id=\"co-go\">打开并出表</button></div>\n    </div>\n    <div id=\"co-out\" style=\"margin-top:14px\"></div>\n  </div>'));
+  const card = $(t('<div class=\"card\">\n    <h2>打开一份现成的抓包文件 <span id=\"co-top\"></span></h2>\n    <p class=\"hint\">同事用 tcpdump 抓的、设备导出来的、Wireshark 转出来的都算（pcapng 与老 pcap 都认），\n      出与本机抓包<strong>同一张表</strong>：按流聚合、协议专解、逐条判定、整表脱敏。\n      ★ 这个工具只读，不改它、不删它。\n      ★ 有包数上限（默认 20 万）：撞到就停下并明写「只读了前 N 包」——\n      悄悄读完一半就给整份的判断，是最坏的一种错。\n      ★ 这一档也是「这台机器压根抓不了包」时的退路：抓不了就让能抓的人抓一份发过来，\n      在这里打开，看的是同一张表。表是脱敏的，<strong>原始文件里有明文口令</strong>，转发时自己权衡。</p>\n    <div class=\"row\">\n      <div style=\"flex:1 1 320px\"><label>文件完整路径</label>\n        <input id=\"co-file\" placeholder=\"/Users/you/captures/x.pcapng\"></div>\n      <div class=\"w-sm\"><label>最多读多少包</label>\n        <input id=\"co-packets\" placeholder=\"默认 200000\"></div>\n      <div style=\"flex:0 0 auto;min-width:0\"><label>&nbsp;</label>\n        <button class=\"btn\" id=\"co-go\">打开并出表</button></div>\n    </div>\n    <div id=\"co-out\" style=\"margin-top:14px\"></div>\n  </div>'));
   const out = card.querySelector('#co-out');
   const top = card.querySelector('#co-top');
 
@@ -10257,7 +10344,7 @@ const PEER_WHY = {
 };
 
 function peerCaptureCard() {
-  const card = $(t('<div class=\"card\">\n    <h2>在对端那台机器上开一路抓包 <span id=\"pc-top\"></span></h2>\n    <p class=\"hint\">SSH 连过去，在<strong>那台机器上</strong>起一路 tcpdump，包写在那台机器的盘上；\n      停的时候用 SFTP 把那份取回本机，读成和上面<strong>同一张表</strong>。\n      ★ 这一路不是本机的延伸：<strong>NetKit 退出、页面关掉，那台上的采集进程都还在跑、文件还在长</strong>，\n      只有点「停掉并取回」或那一路自己死了才算收干净。\n      ★ 一次只许开一路，且必须先探一次（要知道那台上有没有采集器、口叫什么名字 ——\n      本机的网卡名在那边多半不成立）。\n      ★ 默认取回来就把对端那两份删掉：那是原始包，含明文口令与 SNMP 团体名，\n      留在别人机器上而我们这边已经有一份，没有道理。要留就得明写留。</p>\n    <div class=\"row\">\n      <div style=\"flex:1 1 200px\"><label>哪台设备（SSH 登记过的那台）</label>\n        <select id=\"pc-dev\"></select></div>\n      <div style=\"flex:1 1 180px\"><label>那台上的口（探一次才列得出来）</label>\n        <select id=\"pc-iface\"><option value=\"\">先探一次</option></select></div>\n      <div style=\"flex:0 0 auto;min-width:0\"><label>&nbsp;</label>\n        <button class=\"btn\" id=\"pc-probe\">探一次：那边能不能抓</button></div>\n    </div>\n    <div class=\"row\" style=\"margin-top:6px\">\n      <div style=\"flex:1 1 240px\"><label>只收哪些包（BPF，空=全收）</label>\n        <input id=\"pc-filter\" placeholder=\"例：tcp port 554 或 host 10.0.0.7\"></div>\n      <div style=\"flex:0 0 140px\"><label>一包留多少字节</label>\n        <input id=\"pc-snap\" placeholder=\"默认 1600（全帧）\"></div>\n      <div style=\"flex:0 0 140px\"><label>最长抓多少秒（空=不停）</label>\n        <input id=\"pc-seconds\" placeholder=\"默认一直抓到你点停\"></div>\n      <div style=\"flex:0 0 140px\"><label>对端文件上限 MB</label>\n        <input id=\"pc-max\" placeholder=\"默认 256\"></div>\n    </div>\n    <div class=\"row\" style=\"margin-top:6px\">\n      <div style=\"flex:0 0 auto;min-width:0\">\n        <label class=\"dim\" style=\"font-weight:400\"><input type=\"checkbox\" id=\"pc-keep\"> 取回之后不删对端那一份（会把路径原样报出来）</label>\n      </div>\n      <div style=\"flex:0 0 auto;min-width:0\">\n        <button class=\"btn danger\" id=\"pc-go\">在对端开这一路</button>\n        <button class=\"btn\" id=\"pc-refresh\">刷新状态</button>\n        <button class=\"btn danger\" id=\"pc-stop\" style=\"display:none\">停掉并取回</button>\n        <button class=\"btn\" id=\"pc-reveal\" style=\"display:none\">去看这一张表</button>\n      </div>\n    </div>\n    <div id=\"pc-err\" style=\"margin-top:12px\"></div>\n    <div id=\"pc-out\" style=\"margin-top:14px\"></div>\n  </div>'));
+  const card = $(t('<div class=\"card\">\n    <h2>在对端那台机器上开一路抓包 <span id=\"pc-top\"></span></h2>\n    <p class=\"hint\">SSH 连过去，在<strong>那台机器上</strong>起一路 tcpdump，包写在那台机器的盘上；\n      停的时候用 SFTP 把那份取回本机，读成和上面<strong>同一张表</strong>。\n      ★ 这一路不是本机的延伸：<strong>NetKit 退出、页面关掉，那台上的采集进程都还在跑、文件还在长</strong>，\n      只有点「停掉并取回」或那一路自己死了才算收干净。\n      ★ 一次只许开一路，且必须先探一次（要知道那台上有没有采集器、口叫什么名字 ——\n      本机的网卡名在那边多半不成立）。\n      ★ 默认取回来就把对端那两份删掉：那是原始包，含明文口令与 SNMP 团体名，\n      留在别人机器上而我们这边已经有一份，没有道理。要留就得明写留。</p>\n    <div class=\"row\">\n      <div style=\"flex:1 1 200px\"><label>哪台设备（SSH 登记过的那台）</label>\n        <select id=\"pc-dev\"></select></div>\n      <div style=\"flex:1 1 180px\"><label>那台上的口（探一次才列得出来）</label>\n        <select id=\"pc-iface\"><option value=\"\">先探一次</option></select></div>\n      <div style=\"flex:0 0 auto;min-width:0\"><label>&nbsp;</label>\n        <button class=\"btn\" id=\"pc-probe\">探一次：那边能不能抓</button></div>\n    </div>\n    <div class=\"row\" style=\"margin-top:6px\">\n      <div style=\"flex:1 1 240px\"><label>只收哪些包（BPF，空=全收）</label>\n        <input id=\"pc-filter\" placeholder=\"例：tcp port 554 或 host 10.0.0.7\"></div>\n      <div class=\"w-sm\"><label>一包留多少字节</label>\n        <input id=\"pc-snap\" placeholder=\"默认 1600（全帧）\"></div>\n      <div class=\"w-sm\"><label>最长抓多少秒（空=不停）</label>\n        <input id=\"pc-seconds\" placeholder=\"默认一直抓到你点停\"></div>\n      <div class=\"w-sm\"><label>对端文件上限 MB</label>\n        <input id=\"pc-max\" placeholder=\"默认 256\"></div>\n    </div>\n    <div class=\"row\" style=\"margin-top:6px\">\n      <div style=\"flex:0 0 auto;min-width:0\">\n        <label class=\"dim\" style=\"font-weight:400\"><input type=\"checkbox\" id=\"pc-keep\"> 取回之后不删对端那一份（会把路径原样报出来）</label>\n      </div>\n      <div style=\"flex:0 0 auto;min-width:0\">\n        <button class=\"btn danger\" id=\"pc-go\">在对端开这一路</button>\n        <button class=\"btn\" id=\"pc-refresh\">刷新状态</button>\n        <button class=\"btn danger\" id=\"pc-stop\" style=\"display:none\">停掉并取回</button>\n        <button class=\"btn\" id=\"pc-reveal\" style=\"display:none\">去看这一张表</button>\n      </div>\n    </div>\n    <div id=\"pc-err\" style=\"margin-top:12px\"></div>\n    <div id=\"pc-out\" style=\"margin-top:14px\"></div>\n  </div>'));
 
   const out = card.querySelector('#pc-out');
   const errBox = card.querySelector('#pc-err');
@@ -11005,7 +11092,10 @@ function captureTimelineCard() {
     const v = r.values || {};
     const bl = v.buckets || [];
     if (!bl.length) {
-      out.innerHTML = t('<div class="empty">{0}</div>', [t('还没有带时刻的包：先抓一会儿，或确认文件里有时间戳。')]);
+      // 空态带上下一步（FB-02 候选）：直达「开一路抓包」那一张卡（同页滚动 + 闪一下）。
+      out.innerHTML = t('<div class="empty">{0}</div><div class="empty" style="padding-top:4px"><button class="btn sm" id="ctl-cap">{1}</button></div>',
+        [t('还没有带时刻的包：先抓一会儿，或确认文件里有时间戳。'), t('开一路抓包')]);
+      out.querySelector('#ctl-cap').onclick = () => goto('capture', { card: t('开一路抓包') });
       return;
     }
     const W = 600, H = 120, N = bl.length;
@@ -11923,7 +12013,7 @@ async function renderSettings(root) {
     <h2>${esc(t('关于'))}</h2>
     <table>
       <tr><td class="dim">${esc(t('产品'))}</td><td>${esc(t('昱弘网通 NetKit'))}</td></tr>
-      <tr><td class="dim">${esc(t('界面版本'))}</td><td>1.2.1</td></tr>
+      <tr><td class="dim">${esc(t('界面版本'))}</td><td>1.3.0</td></tr>
       <tr><td class="dim">${esc(t('界面语言'))}</td><td>${esc((LANGS.find((l) => l.id === I18N.lang) || LANGS[0]).name)}</td></tr>
       <tr><td class="dim">${esc(t('主题'))}</td><td>${esc(theme === 'system' ? t('跟随系统') : theme === 'dark' ? t('深色') : t('浅色'))}</td></tr>
     </table>
@@ -12126,11 +12216,11 @@ function winViewerCard() {
       ★ 结束进程是<strong>改系统</strong>：填 PID 点「结束」，批准框里写明 PID，你在界面上点了才执行。</p>
     <div class="row">
       <div style="flex:1 1 200px"><label>哪台设备（登记名）</label><input id="wv-device"></div>
-      <div style="flex:0 0 110px"><label>日志取几条</label><input id="wv-newest" placeholder="默认 50"></div>
+      <div class="w-xs"><label>日志取几条</label><input id="wv-newest" placeholder="默认 50"></div>
       <div style="flex:0 0 auto;min-width:0"><label>&nbsp;</label><button class="btn" id="wv-go" type="button">读这一台</button></div>
     </div>
     <div class="row" style="margin-top:8px">
-      <div style="flex:0 0 110px"><label>结束进程 PID</label><input id="wv-pid"></div>
+      <div class="w-xs"><label>结束进程 PID</label><input id="wv-pid"></div>
       <div style="flex:0 0 auto;min-width:0"><label>&nbsp;</label><button class="btn danger" id="wv-kill" type="button">结束这个进程</button></div>
     </div>
     <div id="wv-out" style="margin-top:14px"></div>

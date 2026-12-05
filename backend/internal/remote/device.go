@@ -20,6 +20,10 @@ type Device struct {
 	//   登记文件里只有一个路径，比存口令安全一个量级。
 	KeyPath string `json:"keyPath,omitempty"`
 
+	// JumpVia 经哪台已登记设备跳转连接（SSH ProxyJump，一层）。
+	// ★ 跳板机自己不能再套跳板 —— 链式跳板的排错成本远超收益，现场只支持一层。
+	JumpVia string `json:"jumpVia,omitempty"`
+
 	// HostKey 首连记下的服务器主机密钥（TOFU）。之后变了就拒绝连接。
 	HostKey string `json:"hostKey,omitempty"`
 
@@ -57,6 +61,9 @@ func (d *Device) Public() map[string]any {
 		"addedAt":  d.AddedAt.Format(time.RFC3339),
 		"identity": d.Identity,
 	}
+	if d.JumpVia != "" {
+		out["jumpVia"] = d.JumpVia
+	}
 	if !d.LastSeen.IsZero() {
 		out["lastSeen"] = d.LastSeen.Format(time.RFC3339)
 	}
@@ -87,8 +94,17 @@ func (m *Manager) AddDevice(d Device) (*Device, error) {
 		d.Port = 22
 	}
 	d.ID = deviceID(d.Host, d.User)
+	// ★ 跳板机登记时就验掉：目标没登记过、是自己、或跳板又套跳板，都当场拦 ——
+	//   等到连不上才发现，现场已经烧掉十分钟了。
+	if err := m.validateJump(d); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// ★ 保险库开着但锁着时，新口令没法加密落盘 —— 宁可不收，也不悄悄存明文。
+	if d.Password != "" && m.vault.Enabled && m.vaultKey == nil {
+		return nil, fmt.Errorf("凭据保险库锁着，收不了新口令 —— 先 remote.vault.unlock 再登记（私钥路径不受影响）")
+	}
 	for i, x := range m.devices {
 		if x.ID == d.ID {
 			// 覆盖更新，但**没给新凭据就保留旧的** —— 改个名字不该把口令丢了
@@ -98,6 +114,9 @@ func (m *Manager) AddDevice(d Device) (*Device, error) {
 			if d.KeyPath == "" {
 				d.KeyPath = x.KeyPath
 			}
+			if d.JumpVia == "" {
+				d.JumpVia = x.JumpVia
+			}
 			if d.HostKey == "" {
 				d.HostKey = x.HostKey
 			}
@@ -105,6 +124,7 @@ func (m *Manager) AddDevice(d Device) (*Device, error) {
 				d.AddedAt = x.AddedAt
 			}
 			d.Identity, d.OS, d.LastSeen = x.Identity, x.OS, x.LastSeen
+			d.Password = m.sealPasswordLocked(d.Password)
 			m.devices[i] = &d
 			return &d, m.saveDevices()
 		}
@@ -112,8 +132,27 @@ func (m *Manager) AddDevice(d Device) (*Device, error) {
 	if d.AddedAt.IsZero() {
 		d.AddedAt = time.Now()
 	}
+	d.Password = m.sealPasswordLocked(d.Password)
 	m.devices = append(m.devices, &d)
 	return &d, m.saveDevices()
+}
+
+// validateJump 跳板登记校验：一层、不是自己、得先登记过。
+func (m *Manager) validateJump(d Device) error {
+	if d.JumpVia == "" {
+		return nil
+	}
+	if d.JumpVia == d.ID || d.JumpVia == d.Host {
+		return fmt.Errorf("跳板机不能是自己（%s）—— 一层跳板是指先连别的机器再到它", d.ID)
+	}
+	j, err := m.Get(d.JumpVia)
+	if err != nil {
+		return fmt.Errorf("跳板机 %s 还没登记过 —— 先把它 remote.device.add（跳板机自己也要有凭据）", d.JumpVia)
+	}
+	if j.JumpVia != "" {
+		return fmt.Errorf("不支持跳板再套跳板（只支持一层）：%s 自己也要经 %s 连", j.ID, j.JumpVia)
+	}
+	return nil
 }
 
 // Devices 全部设备（公开版本，无凭据）。
@@ -158,6 +197,10 @@ func (m *Manager) UpdateDevice(d *Device) error {
 			if d.Password == "" {
 				d.Password = x.Password
 			}
+			if d.JumpVia == "" {
+				d.JumpVia = x.JumpVia
+			}
+			d.Password = m.sealPasswordLocked(d.Password)
 			m.devices[i] = d
 			return m.saveDevices()
 		}

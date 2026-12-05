@@ -39,6 +39,10 @@ type Manager struct {
 	mu      sync.Mutex
 	devices []*Device
 	cfg     Config
+
+	// 凭据保险库（vault.go）。vaultKey 只在内存，锁定/退出即消失。
+	vault    vaultState
+	vaultKey []byte
 }
 
 // Open 打开（或新建）远程功能的数据目录。
@@ -62,6 +66,11 @@ func Open(dir string) (*Manager, error) {
 			return nil, fmt.Errorf("远程配置解不开：%w", err)
 		}
 	}
+	v, err := loadVault(dir)
+	if err != nil {
+		return nil, err
+	}
+	m.vault = v
 	return m, nil
 }
 

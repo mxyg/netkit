@@ -27,6 +27,9 @@ func RegisterRemote(r *ots.Registry) {
 		remoteForgetHostkeyTool, remoteDeviceProbeTool, remoteSessionsTool,
 		remoteExecTool, remoteFilePushTool, remoteFilePullTool,
 		remoteMsgTool, remoteDesktopTool,
+		remoteVaultSetupTool, remoteVaultStatusTool, remoteVaultLockTool, remoteVaultUnlockTool,
+		remoteSessionRecordStartTool, remoteSessionRecordStopTool,
+		remoteSessionRecordStatusTool, remoteSessionReplayTool,
 		remoteConfigGetTool, remoteConfigSetTool, remoteAuditTool,
 		winsshStartTool, winsshStatusTool, winsshStopTool,
 		deskOpenTool, deskFrameTool, deskInputTool, deskDropTool, deskCloseTool,
@@ -55,7 +58,11 @@ func dial(ctx context.Context, device string) (*remote.Device, *ssh.Client, remo
 	if err != nil {
 		code := "connect-failed"
 		msg := err.Error()
+		// ★ 保险库锁着不是「对方不通」—— 是我们自己拒连，错误类目不同
+		locked := strings.Contains(msg, "保险库")
 		switch {
+		case locked:
+			code = "vault-locked"
 		case strings.Contains(msg, "主机密钥"):
 			code = "host-key-changed"
 		case strings.Contains(msg, "认证被拒"):
@@ -66,6 +73,9 @@ func dial(ctx context.Context, device string) (*remote.Device, *ssh.Client, remo
 			code = "unreachable"
 		}
 		mgr.Audit(ots.CallerFrom(ctx), "connect", d.ID, "失败："+code, msg)
+		if locked {
+			return nil, nil, nil, ots.Errf(ots.ErrPermissionRequired, "[%s] %s", code, msg)
+		}
 		return nil, nil, nil, ots.Errf(ots.ErrUnreachable, "[%s] %s", code, msg)
 	}
 	// 首连记下的主机密钥落盘
@@ -92,6 +102,7 @@ var remoteDeviceAddTool = ots.Tool{
 	    "user": {"type": "string", "description": "登录账号。★ 不确定就先猜常见值，连不上时 remote.device.probe 会把对端主机名报回来"},
 	    "password": {"type": "string", "description": "口令。和 keyPath 至少给一个"},
 	    "keyPath": {"type": "string", "description": "NetKit 主机上的私钥文件路径（推荐）"},
+	    "jumpVia": {"type": "string", "description": "可选：经哪台已登记设备跳转连接（SSH ProxyJump，只支持一层 —— 跳板机自己不能再套跳板）。跳板机得先登记且有凭据"},
 	    "name": {"type": "string", "description": "备注名，可不填"}
 	  }
 	}`),
@@ -105,6 +116,7 @@ var remoteDeviceAddTool = ots.Tool{
 			User     string `json:"user"`
 			Password string `json:"password"`
 			KeyPath  string `json:"keyPath"`
+			JumpVia  string `json:"jumpVia"`
 			Name     string `json:"name"`
 		}
 		if err := json.Unmarshal(nonEmpty(raw), &a); err != nil {
@@ -115,7 +127,7 @@ var remoteDeviceAddTool = ots.Tool{
 		}
 		d, err := mgr.AddDevice(remote.Device{
 			Host: a.Host, Port: a.Port, User: a.User,
-			Password: a.Password, KeyPath: a.KeyPath, Name: a.Name,
+			Password: a.Password, KeyPath: a.KeyPath, JumpVia: a.JumpVia, Name: a.Name,
 		})
 		if err != nil {
 			return nil, ots.Errf(ots.ErrInvalidArgument, "%s", err)
@@ -280,7 +292,9 @@ var remoteSessionsTool = ots.Tool{
 		if err != nil {
 			return nil, ots.Errf(ots.ErrInternal, "%s", err)
 		}
-		return map[string]any{"sessions": ss, "count": len(ss)}, nil
+		// ★ 与录制打通：这台的会话正在被录，得让人看得见（被录不能是暗的）
+		return map[string]any{"sessions": ss, "count": len(ss),
+			"recording": sessionRecorderFor(d.ID) != nil}, nil
 	},
 }
 
@@ -324,7 +338,10 @@ var remoteExecTool = ots.Tool{
 			return nil, err
 		}
 		defer c.Close()
-		out, err := remote.Exec(ctx, c, d, a.Command, time.Duration(a.TimeoutSec)*time.Second)
+		// ★ 这台在录就把命令和输出按时间轴落盘（录不上也不耽误执行）
+		out, err := execRecorded(d, a.Command, func() (*remote.Output, error) {
+			return remote.Exec(ctx, c, d, a.Command, time.Duration(a.TimeoutSec)*time.Second)
+		})
 		if err != nil {
 			mgr.Audit(ots.CallerFrom(ctx), "exec", d.ID, a.Command, "failed: "+err.Error())
 			return nil, ots.Errf(ots.ErrInternal, "%s", err)

@@ -86,6 +86,7 @@ const PAGE_INDEX = {
  },
  "capture": {
   "tools": [
+   "net.capture.dns",
    "net.capture.flow",
    "net.capture.flows",
    "net.capture.open",
@@ -98,11 +99,13 @@ const PAGE_INDEX = {
    "net.capture.stop",
    "net.capture.targets",
    "net.capture.timeline",
+   "net.capture.tls",
    "net.interfaces",
    "remote.device.list"
   ],
   "refs": [
    "files",
+   "playbook",
    "quality"
   ],
   "cards": [
@@ -131,6 +134,13 @@ const PAGE_INDEX = {
     "t": "某一条流的明细",
     "tools": [
      "net.capture.flow"
+    ]
+   },
+   {
+    "t": "DNS 问答与 TLS 握手",
+    "tools": [
+     "net.capture.dns",
+     "net.capture.tls"
     ]
    },
    {
@@ -668,6 +678,7 @@ const PAGE_INDEX = {
   ],
   "refs": [
    "files",
+   "playbook",
    "remote-work"
   ],
   "cards": [

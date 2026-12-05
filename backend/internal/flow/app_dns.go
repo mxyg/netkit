@@ -111,11 +111,15 @@ func parseDNS(b []byte) (*dnsMsg, error) {
 		return nil, fmt.Errorf("flow: DNS 头要 12 字节，这一包只有 %d", len(b))
 	}
 	m := &dnsMsg{
-		id:       binary.BigEndian.Uint16(b[0:2]),
-		response: b[0]&0x80 != 0,
-		opcode:   b[1] >> 3,
-		flagAA:   b[1]&0x04 != 0,
-		flagTC:   b[1]&0x02 != 0,
+		id: binary.BigEndian.Uint16(b[0:2]),
+		// ★ 头 2 字节是事务号，flags 在 2–3 两字节：QR/opcode/AA/TC 都在 flags[0]（b[2]），
+		//   rcode 在 flags[1]（b[3]）的低四位。之前从 b[0]/b[1] 读 QR 与 opcode，
+		//   那是拿事务号的高低位当标志位 —— 大多数应答会被误判成问题，
+		//   「同域名多答案」这类判定就永远不出声。
+		response: b[2]&0x80 != 0,
+		opcode:   b[2] >> 3,
+		flagAA:   b[2]&0x04 != 0,
+		flagTC:   b[2]&0x02 != 0,
 		rcode:    b[3] & 0x0f,
 	}
 	qd := int(binary.BigEndian.Uint16(b[4:6]))

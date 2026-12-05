@@ -31,11 +31,117 @@ type Output struct {
 //
 //	悄悄接受变化的主机密钥等于给中间人开门；而现场换机器/重装系统
 //	确实会变，所以报错里要写明"确认是重装/换机才继续"的操作路径。
+//
+// ★ 凭据保险库锁着时一律拒连：锁定就是「谁都别想用登记簿建连」的开关 ——
+//
+//	放行密钥登录等于给锁开了个旁路，锁了个寂寞。
 func (m *Manager) Dial(ctx context.Context, d *Device) (*ssh.Client, error) {
+	if m.vaultLockedNow() {
+		return nil, fmt.Errorf("凭据保险库已锁定 —— 解锁前一律不许连：先 remote.vault.unlock")
+	}
+	if d.JumpVia != "" {
+		return m.dialViaJump(ctx, d)
+	}
+	cfg, err := m.clientConfig(d)
+	if err != nil {
+		return nil, err
+	}
+	addr := deviceAddr(d)
+	// ★ d.Host 可能是带 zone 的 fe80:: —— Go 的 Dial 认 fe80::1%en0 这种标准写法。
+	//   用 net.Dialer 而不是 ssh.Dial，为了 ctx 取消真的能中断建连。
+	conn, err := (&net.Dialer{Timeout: DialTimeout}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, humanDialError(d, addr, err)
+	}
+	c, err := m.finishClientConn(conn, addr, cfg, d)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// dialViaJump 经跳板机连目标（SSH ProxyJump，一层）。
+//
+// 做法：先 Dial 跳板机（它自己走的还是同一条 Dial —— 主机密钥 TOFU、
+// 凭据、审计一个不少），再从跳板的 SSH 客户端上拨一条到目标 addr 的
+// 通道（等价于 ssh -J 的直连通道），通道上照常完成与目标的 SSH 握手。
+// 目标的主机密钥校验和凭据都用目标自己的 —— 跳板只借路，不看内容。
+func (m *Manager) dialViaJump(ctx context.Context, d *Device) (*ssh.Client, error) {
+	j, err := m.Get(d.JumpVia)
+	if err != nil {
+		return nil, fmt.Errorf("跳板机没法用：%w", err)
+	}
+	if j.ID == d.ID {
+		return nil, fmt.Errorf("跳板机不能是自己（%s）", d.ID)
+	}
+	if j.JumpVia != "" {
+		return nil, fmt.Errorf("不支持跳板再套跳板（只支持一层）：%s 自己也要经 %s 连", j.ID, j.JumpVia)
+	}
+	jc, err := m.Dial(ctx, j)
+	if err != nil {
+		return nil, fmt.Errorf("先连跳板机 %s 就失败了：%w", j.ID, err)
+	}
+	addr := deviceAddr(d)
+	conn, err := jc.Dial("tcp", addr)
+	if err != nil {
+		jc.Close()
+		return nil, fmt.Errorf("经跳板 %s 拨 %s 失败（目标的 22 通不通？跳板到目标的路由有没有？）：%w",
+			j.ID, addr, err)
+	}
+	cfg, err := m.clientConfig(d)
+	if err != nil {
+		conn.Close()
+		jc.Close()
+		return nil, err
+	}
+	sc, chans, reqs, err := ssh.NewClientConn(&jumpConn{Conn: conn, jump: jc}, addr, cfg)
+	if err != nil {
+		conn.Close()
+		jc.Close()
+		return nil, humanDialError(d, addr, err)
+	}
+	return ssh.NewClient(sc, chans, reqs), nil
+}
+
+// jumpConn 到目标的通道再包一层：连接关闭时把跳板的 SSH 连接一并关掉 ——
+// 调用方只拿得到目标 *ssh.Client，跳板的账必须在这层自动收掉。
+type jumpConn struct {
+	net.Conn
+	jump *ssh.Client
+}
+
+func (c *jumpConn) Close() error {
+	e1 := c.Conn.Close()
+	e2 := c.jump.Close()
+	if e1 != nil {
+		return e1
+	}
+	return e2
+}
+
+// finishClientConn TCP 已通，在它上面完成 SSH 握手。
+func (m *Manager) finishClientConn(conn net.Conn, addr string, cfg *ssh.ClientConfig, d *Device) (*ssh.Client, error) {
+	sc, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+	if err != nil {
+		conn.Close()
+		return nil, humanDialError(d, addr, err)
+	}
+	return ssh.NewClient(sc, chans, reqs), nil
+}
+
+// deviceAddr 目标的 host:port（port 缺省 22）。
+func deviceAddr(d *Device) string {
 	port := d.Port
 	if port == 0 {
 		port = 22
 	}
+	return net.JoinHostPort(d.Host, fmt.Sprint(port))
+}
+
+// clientConfig 目标机自己的 SSH 客户端配置：凭据 + TOFU 主机密钥回调。
+//
+// ★ 口令是密文时在这里解 —— 解不开/锁着就在这里报，绝不把密文喂给认证。
+func (m *Manager) clientConfig(d *Device) (*ssh.ClientConfig, error) {
 	hostKeyOK, err := m.hostKeyCallback(d)
 	if err != nil {
 		return nil, err
@@ -53,13 +159,17 @@ func (m *Manager) Dial(ctx context.Context, d *Device) (*ssh.Client, error) {
 		auths = append(auths, ssh.PublicKeys(signer))
 	}
 	if d.Password != "" {
+		pw, err := m.devicePassword(d.Password)
+		if err != nil {
+			return nil, err
+		}
 		auths = append(auths,
-			ssh.Password(d.Password),
+			ssh.Password(pw),
 			// 不少设备（交换机、老 NAS）只开 keyboard-interactive
 			ssh.KeyboardInteractive(func(name, instr string, q []string, echo []bool) ([]string, error) {
 				a := make([]string, len(q))
 				for i := range a {
-					a[i] = d.Password
+					a[i] = pw
 				}
 				return a, nil
 			}),
@@ -80,19 +190,7 @@ func (m *Manager) Dial(ctx context.Context, d *Device) (*ssh.Client, error) {
 	if i := strings.IndexByte(d.HostKey, ' '); i > 0 {
 		cfg.HostKeyAlgorithms = []string{d.HostKey[:i]}
 	}
-	addr := net.JoinHostPort(d.Host, fmt.Sprint(port))
-	// ★ d.Host 可能是带 zone 的 fe80:: —— Go 的 Dial 认 fe80::1%en0 这种标准写法。
-	//   用 net.Dialer 而不是 ssh.Dial，为了 ctx 取消真的能中断建连。
-	conn, err := (&net.Dialer{Timeout: DialTimeout}).DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return nil, humanDialError(d, addr, err)
-	}
-	sc, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
-	if err != nil {
-		conn.Close()
-		return nil, humanDialError(d, addr, err)
-	}
-	return ssh.NewClient(sc, chans, reqs), nil
+	return cfg, nil
 }
 
 // humanDialError 把连接失败翻成人话，尤其是认证失败。

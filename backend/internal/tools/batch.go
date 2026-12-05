@@ -268,7 +268,10 @@ func runOne(ctx context.Context, device, command string, timeoutSec int) batchRe
 		return batchResult{Device: device, OK: false, Code: "connect-failed", Err: err.Error()}
 	}
 	defer c.Close()
-	out, err := remote.Exec(ctx, c, d, command, time.Duration(timeoutSec)*time.Second)
+	// ★ 这台在录就把批量里这一发也落盘（与 remote.exec 同一份录制）
+	out, err := execRecorded(d, command, func() (*remote.Output, error) {
+		return remote.Exec(ctx, c, d, command, time.Duration(timeoutSec)*time.Second)
+	})
 	if err != nil {
 		return batchResult{Device: d.ID, OK: false, Code: "exec-failed", Err: err.Error()}
 	}

@@ -317,6 +317,11 @@ func whoIsAggregate(s *scenario.Snapshot) (string, map[string]any) {
 	values["targetCount"] = intAt(tv, "targetCount")
 	values["flowCount"] = intAt(tv, "flowCount")
 	values["dnsQuestionCount"] = len(sliceAt(tv, "dnsQuestions"))
+	// ★ 抓包层结论进剧本聚合（1.2 §P0④）：net.capture.targets 的判定码原样上提 ——
+	//   结论卡与诊断报告从此覆盖抓包层（明文表单/TLS 被 RST/DNS 异常/非常见端口/对端连入）。
+	if vd := tv["verdicts"]; vd != nil {
+		values["captureVerdicts"] = vd
+	}
 
 	named := 0
 	var examples []any
